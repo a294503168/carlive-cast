@@ -1,24 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg_deep"
-    android:fillViewport="true">
+    android:orientation="vertical">
 
+    <!-- ==================== TOP BREATHING HEADER (Visual Display Only — Shifts Interaction Weight Down!) ==================== -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:gravity="bottom"
+        android:minHeight="132dp"
         android:orientation="vertical"
-        android:padding="12dp">
+        android:paddingHorizontal="20dp"
+        android:paddingTop="28dp"
+        android:paddingBottom="14dp">
 
-        <!-- Compact Header Brand Row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingBottom="8dp">
+            android:orientation="horizontal">
 
             <TextView
                 android:layout_width="0dp"
@@ -26,518 +29,783 @@
                 android:layout_weight="1"
                 android:text="极屏投屏 Live"
                 android:textColor="@color/text_primary"
-                android:textSize="20sp"
+                android:textSize="26sp"
                 android:textStyle="bold" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnOpenLicense"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:layout_marginEnd="6dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="开源声明"
-                android:textColor="@color/text_secondary"
-                android:textSize="11.5sp" />
 
             <TextView
                 android:id="@+id/tvConnectionPill"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="@drawable/bg_status_pill"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="4dp"
-                android:text="服务就绪 · 0 台车机"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="5dp"
+                android:text="后台服务就绪 · 0 台"
                 android:textColor="@color/accent_mint"
-                android:textSize="11.5sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Card 1: Cast Control + QR + LAN Address All-in-One Compact Card -->
-        <LinearLayout
+        <TextView
+            android:id="@+id/tvCastStateTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_cockpit_card"
-            android:orientation="vertical"
-            android:padding="14dp">
+            android:layout_marginTop="8dp"
+            android:text="局域网后台服务已常驻"
+            android:textColor="@color/text_primary"
+            android:textSize="15.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvCastStateSub"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:text="支持后台独立虚拟屏投屏（不干扰手机前台）及离线壁纸"
+            android:textColor="@color/text_secondary"
+            android:textSize="12.5sp" />
+    </LinearLayout>
+
+    <!-- ==================== PAGED CONTENT AREA (Bottom-Weighted Thumb Ergonomics) ==================== -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <!-- ========== PAGE 1: 投屏核心控制页 (Gravity Bottom!) ========== -->
+        <ScrollView
+            android:id="@+id/pageCast"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:gravity="bottom"
+                android:orientation="vertical"
+                android:paddingHorizontal="16dp"
+                android:paddingBottom="12dp">
 
-                <ImageView
-                    android:id="@+id/ivQrCode"
-                    android:layout_width="92dp"
-                    android:layout_height="92dp"
-                    android:background="@drawable/bg_input_box"
-                    android:contentDescription="局域网投屏地址二维码"
-                    android:padding="4dp"
-                    android:scaleType="fitCenter" />
-
+                <!-- Connection QR + LAN URL Card -->
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_cockpit_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
 
-                    <TextView
-                        android:id="@+id/tvCastStateTitle"
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="局域网投屏待开启"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:id="@+id/ivQrCode"
+                            android:layout_width="98dp"
+                            android:layout_height="98dp"
+                            android:background="@drawable/bg_input_box"
+                            android:contentDescription="局域网投屏地址二维码"
+                            android:padding="5dp"
+                            android:scaleType="fitCenter" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="14dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/tvPrimaryLabel"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="车机浏览器访问地址"
+                                android:textColor="@color/accent_violet"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvPrimaryUrl"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:fontFamily="monospace"
+                                android:singleLine="true"
+                                android:text="http://192.168.43.1:8080"
+                                android:textColor="@color/accent_mint"
+                                android:textSize="14.5sp"
+                                android:textStyle="bold" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:orientation="horizontal">
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnCopyUrl"
+                                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="34dp"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:minWidth="0dp"
+                                    android:paddingHorizontal="12dp"
+                                    android:text="复制"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="12sp"
+                                    app:cornerRadius="17dp"
+                                    app:strokeColor="@color/border_accent" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnRefreshNet"
+                                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="34dp"
+                                    android:layout_marginStart="6dp"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:minWidth="0dp"
+                                    android:paddingHorizontal="11dp"
+                                    android:text="切IP"
+                                    android:textColor="@color/accent_mint"
+                                    android:textSize="12sp"
+                                    app:cornerRadius="17dp"
+                                    app:strokeColor="@color/border_subtle" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnOpenHotspot"
+                                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="34dp"
+                                    android:layout_marginStart="6dp"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:minWidth="0dp"
+                                    android:paddingHorizontal="11dp"
+                                    android:text="热点"
+                                    android:textColor="@color/text_secondary"
+                                    android:textSize="12sp"
+                                    app:cornerRadius="17dp"
+                                    app:strokeColor="@color/border_subtle" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Background Virtual Display (Xiaomi Interconnectivity Style) vs Standard Mirror Card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_cockpit_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="投屏模式选择"
+                            android:textColor="@color/text_primary"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvShizukuBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_input_box"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="4dp"
+                            android:text="Shizuku 未激活"
+                            android:textColor="@color/status_coral"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvModeDesc"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="5dp"
+                        android:text="• 后台独立虚拟屏（推荐·需 Shizuku）：类似小米互联，应用在后台副屏独立运行和触控，手机前台自由使用。\n• 普通主屏镜像（免激活）：直接镜像手机主屏幕，支持后台保活不中断。"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+
+                    <!-- Primary Bottom-Zone Action Buttons -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnStartVirtualCast"
+                        android:layout_width="match_parent"
+                        android:layout_height="50dp"
+                        android:layout_marginTop="14dp"
+                        android:text="开启后台独立虚拟屏投屏（推荐）"
+                        android:textColor="@color/accent_dark_text"
+                        android:textSize="14.5sp"
+                        android:textStyle="bold"
+                        app:backgroundTint="@color/accent_mint"
+                        app:cornerRadius="25dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnToggleCast"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="8dp"
+                        android:text="开启普通主屏镜像投屏"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14sp"
+                        app:cornerRadius="23dp"
+                        app:strokeColor="@color/border_accent" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- ========== PAGE 2: 车联与媒体分级页 (Gravity Bottom!) ========== -->
+        <ScrollView
+            android:id="@+id/pageMedia"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="bottom"
+                android:orientation="vertical"
+                android:paddingHorizontal="16dp"
+                android:paddingBottom="12dp">
+
+                <!-- Card A: Background CarLink App Launcher -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_cockpit_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:id="@+id/tvCarLinkAppsHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="车联与应用快捷拉起（后台虚拟屏优先）"
                         android:textColor="@color/text_primary"
                         android:textSize="15sp"
                         android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/tvCastStateSub"
+                    <HorizontalScrollView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:text="支持车机连手机热点 / 手机连车机 Wi-Fi"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="11.5sp" />
+                        android:layout_marginTop="10dp"
+                        android:scrollbars="none">
+
+                        <com.google.android.material.chip.ChipGroup
+                            android:id="@+id/chipGroupCarLinkApps"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            app:singleLine="true" />
+                    </HorizontalScrollView>
+
+                    <!-- Phone Background Music Quick Controls -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="后台音乐"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+
+                        <View
+                            android:layout_width="0dp"
+                            android:layout_height="1dp"
+                            android:layout_weight="1" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBgMusicPrev"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="46dp"
+                            android:layout_height="38dp"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minWidth="0dp"
+                            android:padding="0dp"
+                            android:text="⏮"
+                            android:textColor="@color/text_primary"
+                            app:cornerRadius="19dp"
+                            app:strokeColor="@color/border_subtle" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBgMusicPlay"
+                            android:layout_width="54dp"
+                            android:layout_height="38dp"
+                            android:layout_marginHorizontal="8dp"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minWidth="0dp"
+                            android:padding="0dp"
+                            android:text="⏯"
+                            android:textColor="@color/accent_dark_text"
+                            app:backgroundTint="@color/accent_mint"
+                            app:cornerRadius="19dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBgMusicNext"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="46dp"
+                            android:layout_height="38dp"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minWidth="0dp"
+                            android:padding="0dp"
+                            android:text="⏭"
+                            android:textColor="@color/text_primary"
+                            app:cornerRadius="19dp"
+                            app:strokeColor="@color/border_subtle" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Card B: Dynamic Wallpapers -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_cockpit_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
 
                     <TextView
-                        android:id="@+id/tvPrimaryUrl"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:fontFamily="monospace"
-                        android:singleLine="true"
-                        android:text="http://192.168.43.1:8080"
-                        android:textColor="@color/accent_mint"
-                        android:textSize="13.5sp"
+                        android:text="车载离线动态壁纸"
+                        android:textColor="@color/text_primary"
+                        android:textSize="15sp"
                         android:textStyle="bold" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
+                        android:layout_marginTop="10dp"
                         android:orientation="horizontal">
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnCopyUrl"
+                            android:id="@+id/btnPickWallpaperVideo"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_weight="1"
+                            android:text="选视频当壁纸"
+                            android:textColor="@color/accent_dark_text"
+                            android:textSize="13sp"
+                            android:textStyle="bold"
+                            app:backgroundTint="@color/accent_mint"
+                            app:cornerRadius="22dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnPickWallpaperImage"
                             style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                            android:layout_width="wrap_content"
-                            android:layout_height="32dp"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
-                            android:paddingHorizontal="10dp"
-                            android:text="复制"
-                            android:textColor="@color/text_primary"
-                            android:textSize="11.5sp"
-                            app:cornerRadius="16dp"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:text="选图片/GIF壁纸"
+                            android:textColor="@color/accent_violet"
+                            android:textSize="13sp"
+                            app:cornerRadius="22dp"
                             app:strokeColor="@color/border_accent" />
+                    </LinearLayout>
 
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnRefreshNet"
-                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    <HorizontalScrollView
+                        android:id="@+id/hsvWallpapers"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:scrollbars="none"
+                        android:visibility="gone">
+
+                        <com.google.android.material.chip.ChipGroup
+                            android:id="@+id/chipGroupWallpapers"
                             android:layout_width="wrap_content"
-                            android:layout_height="32dp"
-                            android:layout_marginStart="6dp"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
-                            android:paddingHorizontal="10dp"
-                            android:text="刷新/切IP"
+                            android:layout_height="wrap_content"
+                            app:singleLine="true" />
+                    </HorizontalScrollView>
+                </LinearLayout>
+
+                <!-- Card C: Local Videos & Push Stream -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_cockpit_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="车机共享视频与直播推流"
+                            android:textColor="@color/text_primary"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvMediaSummary"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="已共享 0 个"
                             android:textColor="@color/accent_mint"
-                            android:textSize="11.5sp"
-                            app:cornerRadius="16dp"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnGrantMedia"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="扫描相册"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp"
+                            app:cornerRadius="20dp"
                             app:strokeColor="@color/border_subtle" />
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnOpenHotspot"
+                            android:id="@+id/btnPickVideo"
                             style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                            android:layout_width="wrap_content"
-                            android:layout_height="32dp"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
                             android:layout_marginStart="6dp"
+                            android:layout_weight="1"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
-                            android:minWidth="0dp"
-                            android:paddingHorizontal="10dp"
-                            android:text="热点"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="11.5sp"
-                            app:cornerRadius="16dp"
+                            android:text="手动选片"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp"
+                            app:cornerRadius="20dp"
                             app:strokeColor="@color/border_subtle" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnOpenPushDialog"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="推送链接"
+                            android:textColor="@color/accent_violet"
+                            android:textSize="12sp"
+                            app:cornerRadius="20dp"
+                            app:strokeColor="@color/border_accent" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
+        </ScrollView>
 
-            <TextView
-                android:id="@+id/tvPrimaryLabel"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="当前推荐：手机热点（车机连手机） / Wi-Fi 局域网（手机连车机）"
-                android:textColor="@color/text_muted"
-                android:textSize="11sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnToggleCast"
-                android:layout_width="match_parent"
-                android:layout_height="46dp"
-                android:layout_marginTop="10dp"
-                android:text="开始手机投屏"
-                android:textColor="@color/accent_dark_text"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                app:backgroundTint="@color/accent_mint"
-                app:cornerRadius="23dp" />
-        </LinearLayout>
-
-        <!-- Card 2: Compact One-Row Dropdown Settings (Res / 60Hz FPS / Quality + Port + Touch) -->
-        <LinearLayout
+        <!-- ========== PAGE 3: 设置与保活分级页 (Gravity Bottom!) ========== -->
+        <ScrollView
+            android:id="@+id/pageSettings"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_cockpit_card"
-            android:orientation="vertical"
-            android:padding="14dp">
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:visibility="gone">
 
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="投屏参数与反向触控"
-                android:textColor="@color/text_primary"
-                android:textSize="14.5sp"
-                android:textStyle="bold" />
-
-            <!-- 3-Column Dropdown Row -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
+                android:gravity="bottom"
+                android:orientation="vertical"
+                android:paddingHorizontal="16dp"
+                android:paddingBottom="12dp">
 
+                <!-- Card A: Stream Quality Dropdowns & Port -->
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_cockpit_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
 
                     <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="清晰度"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="11sp" />
-
-                    <Spinner
-                        android:id="@+id/spinnerRes"
                         android:layout_width="match_parent"
-                        android:layout_height="38dp"
-                        android:layout_marginTop="3dp"
-                        android:background="@drawable/bg_input_box"
-                        android:popupBackground="@color/bg_card" />
+                        android:layout_height="wrap_content"
+                        android:text="画面分辨率、60Hz 帧率与端口"
+                        android:textColor="@color/text_primary"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="清晰度"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="11.5sp" />
+
+                            <Spinner
+                                android:id="@+id/spinnerRes"
+                                android:layout_width="match_parent"
+                                android:layout_height="40dp"
+                                android:layout_marginTop="4dp"
+                                android:background="@drawable/bg_input_box"
+                                android:popupBackground="@color/bg_card" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="帧率 (Hz)"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="11.5sp" />
+
+                            <Spinner
+                                android:id="@+id/spinnerFps"
+                                android:layout_width="match_parent"
+                                android:layout_height="40dp"
+                                android:layout_marginTop="4dp"
+                                android:background="@drawable/bg_input_box"
+                                android:popupBackground="@color/bg_card" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="画质压缩"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="11.5sp" />
+
+                            <Spinner
+                                android:id="@+id/spinnerQuality"
+                                android:layout_width="match_parent"
+                                android:layout_height="40dp"
+                                android:layout_marginTop="4dp"
+                                android:background="@drawable/bg_input_box"
+                                android:popupBackground="@color/bg_card" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="服务端口"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="13sp" />
+
+                        <EditText
+                            android:id="@+id/etPort"
+                            android:layout_width="80dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="10dp"
+                            android:background="@drawable/bg_input_box"
+                            android:gravity="center"
+                            android:inputType="number"
+                            android:maxLength="5"
+                            android:text="8080"
+                            android:textColor="@color/text_primary"
+                            android:textSize="14sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnApplyPort"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="8dp"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="应用端口"
+                            android:textColor="@color/accent_mint"
+                            android:textSize="12sp"
+                            app:cornerRadius="19dp"
+                            app:strokeColor="@color/border_accent" />
+                    </LinearLayout>
                 </LinearLayout>
 
+                <!-- Card B: Permissions, Anti-Freeze & Open-Source -->
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:background="@drawable/bg_cockpit_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
 
                     <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="帧率 (Hz)"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="11sp" />
-
-                    <Spinner
-                        android:id="@+id/spinnerFps"
                         android:layout_width="match_parent"
-                        android:layout_height="38dp"
-                        android:layout_marginTop="3dp"
-                        android:background="@drawable/bg_input_box"
-                        android:popupBackground="@color/bg_card" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="画质压缩"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="11sp" />
+                        android:text="后台保活权限与开源声明"
+                        android:textColor="@color/text_primary"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
 
-                    <Spinner
-                        android:id="@+id/spinnerQuality"
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnGrantShizuku"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                         android:layout_width="match_parent"
-                        android:layout_height="38dp"
-                        android:layout_marginTop="3dp"
-                        android:background="@drawable/bg_input_box"
-                        android:popupBackground="@color/bg_card" />
+                        android:layout_height="44dp"
+                        android:layout_marginTop="10dp"
+                        android:text="授权 Shizuku（解锁后台独立虚拟屏）"
+                        android:textColor="@color/accent_mint"
+                        android:textSize="13sp"
+                        app:cornerRadius="22dp"
+                        app:strokeColor="@color/border_accent" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBatteryKeepAlive"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_weight="1"
+                            android:text="防冻结:点此开"
+                            android:textColor="@color/status_coral"
+                            android:textSize="12.5sp"
+                            app:cornerRadius="21dp"
+                            app:strokeColor="@color/border_subtle" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnOpenAccessibility"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:text="无障碍触控:未开"
+                            android:textColor="@color/status_coral"
+                            android:textSize="12.5sp"
+                            app:cornerRadius="21dp"
+                            app:strokeColor="@color/border_subtle" />
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnOpenLicense"
+                        style="@style/Widget.MaterialComponents.Button.TextButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="6dp"
+                        android:text="开源协议与第三方致谢 · MIT License (v2.0.0)"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
                 </LinearLayout>
             </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
 
-            <!-- Compact Port + Accessibility Touch Row -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+    <!-- ==================== BOTTOM 3-TAB ERGONOMIC NAVIGATION BAR ==================== -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:background="@color/bg_card"
+        android:elevation="12dp"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="8dp">
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="端口"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/tabCast"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="投屏"
+            android:textColor="@color/accent_dark_text"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            app:backgroundTint="@color/accent_mint"
+            app:cornerRadius="23dp" />
 
-                <EditText
-                    android:id="@+id/etPort"
-                    android:layout_width="68dp"
-                    android:layout_height="34dp"
-                    android:layout_marginStart="6dp"
-                    android:background="@drawable/bg_input_box"
-                    android:gravity="center"
-                    android:inputType="number"
-                    android:maxLength="5"
-                    android:text="8080"
-                    android:textColor="@color/text_primary"
-                    android:textSize="13sp" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/tabMedia"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_marginHorizontal="8dp"
+            android:layout_weight="1"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="车联媒体"
+            android:textColor="@color/text_secondary"
+            android:textSize="14sp"
+            app:cornerRadius="23dp" />
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnApplyPort"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:layout_marginStart="6dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingHorizontal="10dp"
-                    android:text="改端口"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11.5sp"
-                    app:cornerRadius="17dp"
-                    app:strokeColor="@color/border_subtle" />
-
-                <View
-                    android:layout_width="0dp"
-                    android:layout_height="1dp"
-                    android:layout_weight="1" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnBatteryKeepAlive"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="6dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingHorizontal="10dp"
-                    android:text="防冻结"
-                    android:textColor="@color/status_coral"
-                    android:textSize="11.5sp"
-                    app:cornerRadius="17dp"
-                    app:strokeColor="@color/border_subtle" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnOpenAccessibility"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingHorizontal="10dp"
-                    android:text="触控:未开"
-                    android:textColor="@color/status_coral"
-                    android:textSize="11.5sp"
-                    app:cornerRadius="17dp"
-                    app:strokeColor="@color/border_accent" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <!-- Card 3: Compact 2x2 Media & Dynamic Wallpaper Hub -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_cockpit_card"
-            android:orientation="vertical"
-            android:padding="14dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="动态壁纸与车机播放"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvMediaSummary"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="共享视频 0 个"
-                    android:textColor="@color/accent_mint"
-                    android:textSize="11.5sp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnPickWallpaperVideo"
-                    android:layout_width="0dp"
-                    android:layout_height="38dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="选视频当壁纸"
-                    android:textColor="@color/accent_dark_text"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    app:backgroundTint="@color/accent_mint"
-                    app:cornerRadius="19dp" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnPickWallpaperImage"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="38dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="选图片/GIF壁纸"
-                    android:textColor="@color/accent_violet"
-                    android:textSize="12sp"
-                    app:cornerRadius="19dp"
-                    app:strokeColor="@color/border_accent" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnGrantMedia"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="扫描相册视频"
-                    android:textColor="@color/text_primary"
-                    android:textSize="11.5sp"
-                    app:cornerRadius="18dp"
-                    app:strokeColor="@color/border_subtle" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnPickVideo"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="选视频共享"
-                    android:textColor="@color/text_primary"
-                    android:textSize="11.5sp"
-                    app:cornerRadius="18dp"
-                    app:strokeColor="@color/border_subtle" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnOpenPushDialog"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="推视频链接"
-                    android:textColor="@color/accent_violet"
-                    android:textSize="11.5sp"
-                    app:cornerRadius="18dp"
-                    app:strokeColor="@color/border_accent" />
-            </LinearLayout>
-
-            <HorizontalScrollView
-                android:id="@+id/hsvWallpapers"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:scrollbars="none"
-                android:visibility="gone">
-
-                <com.google.android.material.chip.ChipGroup
-                    android:id="@+id/chipGroupWallpapers"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    app:singleLine="true" />
-            </HorizontalScrollView>
-        </LinearLayout>
-
-        <!-- Card 4: Single-Row Scrollable CarLink App Launcher -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_cockpit_card"
-            android:orientation="vertical"
-            android:padding="14dp">
-
-            <TextView
-                android:id="@+id/tvCarLinkAppsHint"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="车联与导航快捷拉起（左右滑动）"
-                android:textColor="@color/text_primary"
-                android:textSize="13.5sp"
-                android:textStyle="bold" />
-
-            <HorizontalScrollView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:scrollbars="none">
-
-                <com.google.android.material.chip.ChipGroup
-                    android:id="@+id/chipGroupCarLinkApps"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    app:singleLine="true" />
-            </HorizontalScrollView>
-        </LinearLayout>
-
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/tabSettings"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="设置"
+            android:textColor="@color/text_secondary"
+            android:textSize="14sp"
+            app:cornerRadius="23dp" />
     </LinearLayout>
-</ScrollView>
+</LinearLayout>

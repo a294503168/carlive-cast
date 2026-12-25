@@ -8,6 +8,10 @@ data class RuntimeSnapshot(
     val serverRunning: Boolean,
     val port: Int,
     val mirrorActive: Boolean,
+    val virtualDisplayActive: Boolean,
+    val virtualDisplayId: Int,
+    val shizukuAvailable: Boolean,
+    val shizukuGranted: Boolean,
     val touchControlEnabled: Boolean,
     val clientCount: Int,
     val captureWidth: Int,
@@ -22,6 +26,8 @@ object CastRuntime {
     lateinit var mediaRepository: MediaRepository
         private set
     lateinit var captureEngine: ScreenCaptureEngine
+        private set
+    lateinit var virtualDisplay: VirtualDisplayManager
         private set
     lateinit var server: LocalCastServer
         private set
@@ -49,15 +55,47 @@ object CastRuntime {
                 notifyListeners()
             }
         )
+        virtualDisplay = VirtualDisplayManager(
+            context = appCtx,
+            onStateChanged = {
+                if (::server.isInitialized && server.isRunning) {
+                    server.broadcastMeta()
+                }
+                notifyListeners()
+            }
+        )
         server = LocalCastServer(
             context = appCtx,
             settings = settings,
             mediaRepository = mediaRepository,
             captureEngine = captureEngine,
+            virtualDisplay = virtualDisplay,
             onClientCountChanged = { notifyListeners() },
             onConfigChangedFromWeb = { notifyListeners() }
         )
         initialized = true
+    }
+
+    fun isAnyCastActive(): Boolean {
+        if (!initialized) return false
+        return virtualDisplay.isRunning || captureEngine.isRunning
+    }
+
+    fun activeWidth(): Int {
+        if (!initialized) return 720
+        return if (virtualDisplay.isRunning) virtualDisplay.displayWidth else captureEngine.captureWidth
+    }
+
+    fun activeHeight(): Int {
+        if (!initialized) return 1600
+        return if (virtualDisplay.isRunning) virtualDisplay.displayHeight else captureEngine.captureHeight
+    }
+
+    fun stopAnyCasting() {
+        if (!initialized) return
+        virtualDisplay.stop()
+        captureEngine.stop()
+        notifyListeners()
     }
 
     fun ensureServerStarted(context: Context): Boolean {
@@ -77,10 +115,29 @@ object CastRuntime {
     fun updateConfig(config: CastConfig) {
         settings.config = config
         captureEngine.updateConfig(config)
+        virtualDisplay.updateConfig(config)
         if (server.isRunning) {
             server.broadcastMeta()
         }
         notifyListeners()
+    }
+
+    fun startVirtualDisplayCast(
+        context: Context,
+        width: Int = 720,
+        height: Int = 1280,
+        dpi: Int = 300,
+        initialPackage: String? = null,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        init(context)
+        captureEngine.stop()
+        CastForegroundService.ensureKeepAlive(context)
+        virtualDisplay.start(width, height, dpi, settings.config, initialPackage) { ok, msg ->
+            if (ok) CastForegroundService.ensureKeepAlive(context)
+            notifyListeners()
+            onResult(ok, msg)
+        }
     }
 
     fun pushUrlToCarPlayer(title: String, url: String, saveToPlaylist: Boolean = true) {
@@ -138,14 +195,19 @@ object CastRuntime {
     }
 
     fun currentSnapshot(): RuntimeSnapshot {
+        val vdActive = virtualDisplay.isRunning
         return RuntimeSnapshot(
             serverRunning = server.isRunning,
             port = server.boundPort,
-            mirrorActive = captureEngine.isRunning,
-            touchControlEnabled = CarTouchAccessibilityService.isEnabled,
+            mirrorActive = vdActive || captureEngine.isRunning,
+            virtualDisplayActive = vdActive,
+            virtualDisplayId = virtualDisplay.virtualDisplayId,
+            shizukuAvailable = virtualDisplay.isShizukuAvailable(),
+            shizukuGranted = virtualDisplay.isShizukuGranted(),
+            touchControlEnabled = vdActive || CarTouchAccessibilityService.isEnabled,
             clientCount = server.connectedClientCount,
-            captureWidth = captureEngine.captureWidth,
-            captureHeight = captureEngine.captureHeight,
+            captureWidth = activeWidth(),
+            captureHeight = activeHeight(),
             config = settings.config
         )
     }

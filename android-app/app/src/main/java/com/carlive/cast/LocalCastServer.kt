@@ -26,6 +26,7 @@ class LocalCastServer(
     private val settings: CastSettings,
     private val mediaRepository: MediaRepository,
     private val captureEngine: ScreenCaptureEngine,
+    private val virtualDisplay: VirtualDisplayManager,
     private val onClientCountChanged: (Int) -> Unit,
     private val onConfigChangedFromWeb: (CastConfig) -> Unit
 ) {
@@ -114,13 +115,16 @@ class LocalCastServer(
     }
 
     fun broadcastMeta() {
+        val vdOn = virtualDisplay.isRunning
         val meta = JSONObject().apply {
             put("type", "meta")
             put("phoneName", getPhoneDisplayName())
-            put("mirrorActive", captureEngine.isRunning)
-            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
-            put("width", captureEngine.captureWidth)
-            put("height", captureEngine.captureHeight)
+            put("mirrorActive", vdOn || captureEngine.isRunning)
+            put("virtualDisplayActive", vdOn)
+            put("shizukuGranted", virtualDisplay.isShizukuGranted())
+            put("touchControlEnabled", vdOn || CarTouchAccessibilityService.isEnabled)
+            put("width", if (vdOn) virtualDisplay.displayWidth else captureEngine.captureWidth)
+            put("height", if (vdOn) virtualDisplay.displayHeight else captureEngine.captureHeight)
             put("clients", wsClients.size)
             put("config", settings.config.toJson())
         }
@@ -185,19 +189,30 @@ class LocalCastServer(
             // REST API endpoints
             when {
                 path == "/api/status" && method == "GET" -> {
+                    val vdOn = virtualDisplay.isRunning
                     val json = JSONObject().apply {
                         put("phoneName", getPhoneDisplayName())
                         put("port", boundPort)
-                        put("mirrorActive", captureEngine.isRunning)
-                        put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
-                        put("width", captureEngine.captureWidth)
-                        put("height", captureEngine.captureHeight)
+                        put("mirrorActive", vdOn || captureEngine.isRunning)
+                        put("virtualDisplayActive", vdOn)
+                        put("shizukuGranted", virtualDisplay.isShizukuGranted())
+                        put("touchControlEnabled", vdOn || CarTouchAccessibilityService.isEnabled)
+                        put("width", if (vdOn) virtualDisplay.displayWidth else captureEngine.captureWidth)
+                        put("height", if (vdOn) virtualDisplay.displayHeight else captureEngine.captureHeight)
                         put("fps", captureEngine.currentFps)
                         put("clientCount", wsClients.size)
                         put("config", settings.config.toJson())
                         put("addresses", NetworkUtils.toJsonArray(NetworkUtils.discoverLanAddresses()))
                     }
                     sendJson(output, 200, json.toString())
+                }
+
+                path == "/api/phone/media" && method == "POST" -> {
+                    val body = readBody(input, headers)
+                    val obj = JSONObject(body)
+                    val action = obj.optString("action", "")
+                    val ok = PhoneMediaController.dispatchAction(appContext, action)
+                    sendJson(output, 200, JSONObject().put("ok", ok).toString())
                 }
 
                 path == "/api/carlink/apps" && method == "GET" -> {
@@ -208,10 +223,13 @@ class LocalCastServer(
                     val body = readBody(input, headers)
                     val obj = JSONObject(body)
                     val pkg = obj.optString("packageName", "").trim()
-                    val (ok, msg) = if (pkg.isNotEmpty()) {
-                        CarLinkLauncher.launchApp(appContext, pkg)
-                    } else {
-                        Pair(false, "缺少 packageName 参数")
+                    val (ok, msg) = when {
+                        pkg.isEmpty() -> Pair(false, "缺少 packageName 参数")
+                        virtualDisplay.isRunning -> {
+                            val launched = virtualDisplay.launchApp(pkg)
+                            Pair(launched, if (launched) "已在后台独立虚拟屏打开应用" else "后台虚拟屏拉起失败，请检查 Shizuku")
+                        }
+                        else -> CarLinkLauncher.launchApp(appContext, pkg)
                     }
                     sendJson(output, 200, JSONObject().put("ok", ok).put("message", msg).toString())
                 }
@@ -473,13 +491,16 @@ class LocalCastServer(
         onClientCountChanged(wsClients.size)
 
         // Send initial device metadata immediately
+        val vdOn = virtualDisplay.isRunning
         client.sendText(JSONObject().apply {
             put("type", "meta")
             put("phoneName", getPhoneDisplayName())
-            put("mirrorActive", captureEngine.isRunning)
-            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
-            put("width", captureEngine.captureWidth)
-            put("height", captureEngine.captureHeight)
+            put("mirrorActive", vdOn || captureEngine.isRunning)
+            put("virtualDisplayActive", vdOn)
+            put("shizukuGranted", virtualDisplay.isShizukuGranted())
+            put("touchControlEnabled", vdOn || CarTouchAccessibilityService.isEnabled)
+            put("width", if (vdOn) virtualDisplay.displayWidth else captureEngine.captureWidth)
+            put("height", if (vdOn) virtualDisplay.displayHeight else captureEngine.captureHeight)
             put("clients", wsClients.size)
             put("config", settings.config.toJson())
         }.toString())
@@ -554,76 +575,106 @@ class LocalCastServer(
                     val vw = obj.optInt("width", 0)
                     val vh = obj.optInt("height", 0)
                     if (vw >= 200 && vh >= 200) {
+                        if (virtualDisplay.isRunning) {
+                            virtualDisplay.resizeToViewport(vw, vh)
+                        }
                         captureEngine.updateViewportHint(vw, vh)
                     }
                 }
 
+                "phone_media" -> {
+                    val action = obj.optString("action", "")
+                    if (action.isNotEmpty()) {
+                        PhoneMediaController.dispatchAction(appContext, action)
+                    }
+                }
+
                 "touch_tap" -> {
-                    val svc = CarTouchAccessibilityService.instance
-                    if (svc != null) {
-                        val x = obj.optDouble("x", -1.0).toFloat()
-                        val y = obj.optDouble("y", -1.0).toFloat()
-                        val dur = obj.optLong("duration", 55L)
-                        if (x in 0f..1f && y in 0f..1f) {
-                            svc.performTap(x, y, dur)
+                    val x = obj.optDouble("x", -1.0).toFloat()
+                    val y = obj.optDouble("y", -1.0).toFloat()
+                    val dur = obj.optLong("duration", 55L)
+                    if (x in 0f..1f && y in 0f..1f) {
+                        if (virtualDisplay.isRunning) {
+                            virtualDisplay.performTap(x, y, dur)
+                        } else {
+                            val svc = CarTouchAccessibilityService.instance
+                            if (svc != null) {
+                                svc.performTap(x, y, dur)
+                            } else {
+                                client.sendText(
+                                    JSONObject()
+                                        .put("type", "touch_notice")
+                                        .put("message", "请先在手机 App 开启 Shizuku 后台虚拟屏或无障碍触控")
+                                        .toString()
+                                )
+                            }
                         }
-                    } else {
-                        client.sendText(
-                            JSONObject()
-                                .put("type", "touch_notice")
-                                .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
-                                .toString()
-                        )
                     }
                 }
 
                 "touch_swipe" -> {
-                    val svc = CarTouchAccessibilityService.instance
-                    if (svc != null) {
-                        val ptsArr = obj.optJSONArray("points")
-                        if (ptsArr != null && ptsArr.length() >= 2) {
-                            val pts = mutableListOf<Pair<Float, Float>>()
-                            for (i in 0 until ptsArr.length()) {
-                                val p = ptsArr.optJSONObject(i) ?: continue
-                                val px = p.optDouble("x", -1.0).toFloat()
-                                val py = p.optDouble("y", -1.0).toFloat()
-                                if (px in 0f..1f && py in 0f..1f) {
-                                    pts.add(Pair(px, py))
-                                }
-                            }
-                            if (pts.size >= 2) {
-                                svc.performSwipe(pts, obj.optLong("duration", 220L))
+                    val ptsArr = obj.optJSONArray("points")
+                    if (ptsArr != null && ptsArr.length() >= 2) {
+                        val pts = mutableListOf<Pair<Float, Float>>()
+                        for (i in 0 until ptsArr.length()) {
+                            val p = ptsArr.optJSONObject(i) ?: continue
+                            val px = p.optDouble("x", -1.0).toFloat()
+                            val py = p.optDouble("y", -1.0).toFloat()
+                            if (px in 0f..1f && py in 0f..1f) {
+                                pts.add(Pair(px, py))
                             }
                         }
-                    } else {
-                        client.sendText(
-                            JSONObject()
-                                .put("type", "touch_notice")
-                                .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
-                                .toString()
-                        )
+                        if (pts.size >= 2) {
+                            val dur = obj.optLong("duration", 220L)
+                            if (virtualDisplay.isRunning) {
+                                virtualDisplay.performSwipe(pts, dur)
+                            } else {
+                                val svc = CarTouchAccessibilityService.instance
+                                if (svc != null) {
+                                    svc.performSwipe(pts, dur)
+                                } else {
+                                    client.sendText(
+                                        JSONObject()
+                                            .put("type", "touch_notice")
+                                            .put("message", "请先在手机 App 开启 Shizuku 后台虚拟屏或无障碍触控")
+                                            .toString()
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
                 "nav_key" -> {
-                    val svc = CarTouchAccessibilityService.instance
                     val key = obj.optString("key", "")
-                    if (svc != null && key.isNotEmpty()) {
-                        svc.performNavKey(key)
-                    } else if (svc == null) {
-                        client.sendText(
-                            JSONObject()
-                                .put("type", "touch_notice")
-                                .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
-                                .toString()
-                        )
+                    if (key.isNotEmpty()) {
+                        if (virtualDisplay.isRunning) {
+                            virtualDisplay.performNavKey(key)
+                        } else {
+                            val svc = CarTouchAccessibilityService.instance
+                            if (svc != null) {
+                                svc.performNavKey(key)
+                            } else {
+                                client.sendText(
+                                    JSONObject()
+                                        .put("type", "touch_notice")
+                                        .put("message", "请先在手机 App 开启 Shizuku 后台虚拟屏或无障碍触控")
+                                        .toString()
+                                )
+                            }
+                        }
                     }
                 }
 
                 "launch_app" -> {
                     val pkg = obj.optString("packageName", "").trim()
                     if (pkg.isNotEmpty()) {
-                        val (ok, msg) = CarLinkLauncher.launchApp(appContext, pkg)
+                        val (ok, msg) = if (virtualDisplay.isRunning) {
+                            val launched = virtualDisplay.launchApp(pkg)
+                            Pair(launched, if (launched) "已在后台独立虚拟屏打开应用" else "后台虚拟屏拉起失败")
+                        } else {
+                            CarLinkLauncher.launchApp(appContext, pkg)
+                        }
                         client.sendText(
                             JSONObject()
                                 .put("type", "launch_result")
@@ -638,18 +689,21 @@ class LocalCastServer(
     }
 
     private fun waitForNextFrame(lastSentId: Long, timeoutMs: Long): FramePacket? {
-        val current = captureEngine.latestFrame.get()
+        val useVd = virtualDisplay.isRunning
+        val frameRef = if (useVd) virtualDisplay.latestFrame else captureEngine.latestFrame
+        val signal = if (useVd) virtualDisplay.frameSignal else captureEngine.frameSignal
+        val current = frameRef.get()
         if (current != null && current.id != lastSentId) return current
-        synchronized(captureEngine.frameSignal) {
-            val afterLock = captureEngine.latestFrame.get()
+        synchronized(signal) {
+            val afterLock = frameRef.get()
             if (afterLock != null && afterLock.id != lastSentId) return afterLock
             try {
-                captureEngine.frameSignal.wait(timeoutMs)
+                signal.wait(timeoutMs.coerceAtMost(450L))
             } catch (_: InterruptedException) {
                 return null
             }
         }
-        val next = captureEngine.latestFrame.get()
+        val next = frameRef.get()
         return if (next != null && next.id != lastSentId) next else null
     }
 

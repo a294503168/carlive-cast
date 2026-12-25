@@ -16,6 +16,14 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 
+/**
+ * Permanent Foreground Service keeping LocalCastServer, background phone video streaming,
+ * Shizuku background virtual display, and MediaProjection alive on HyperOS / HarmonyOS / ColorOS / OriginOS.
+ * - ACTION_KEEP_ALIVE: runs with FOREGROUND_SERVICE_TYPE_DATA_SYNC (so going to background NEVER stops playback!)
+ * - ACTION_START_MIRROR: promotes to MEDIA_PROJECTION | DATA_SYNC
+ * - ACTION_STOP_CAST: stops screen capture / virtual display, and smoothly stays in DATA_SYNC server keep-alive
+ * - ACTION_SHUTDOWN: fully stops service & server when explicitly requested from notification
+ */
 class CastForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -31,11 +39,30 @@ class CastForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> {
-                stopCastingAndService()
+            ACTION_SHUTDOWN -> {
+                CastRuntime.stopAnyCasting()
+                releaseLocks()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_START -> {
+
+            ACTION_STOP_CAST -> {
+                CastRuntime.stopAnyCasting()
+                CastRuntime.ensureServerStarted(this)
+                promoteDataSyncForeground()
+                acquireLocks()
+                return START_STICKY
+            }
+
+            ACTION_KEEP_ALIVE -> {
+                CastRuntime.ensureServerStarted(this)
+                promoteDataSyncForeground()
+                acquireLocks()
+                return START_STICKY
+            }
+
+            ACTION_START_MIRROR -> {
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
@@ -45,29 +72,12 @@ class CastForegroundService : Service() {
                 }
 
                 if (resultCode != Activity.RESULT_OK || resultData == null) {
-                    stopSelf()
-                    return START_NOT_STICKY
+                    promoteDataSyncForeground()
+                    return START_STICKY
                 }
 
-                // Android 14+ requires starting FGS with MEDIA_PROJECTION BEFORE getMediaProjection()
-                val notification = buildNotification()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                    )
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
-
+                CastRuntime.virtualDisplay.stop()
+                promoteMediaProjectionForeground()
                 acquireLocks()
                 CastRuntime.ensureServerStarted(this)
 
@@ -76,24 +86,55 @@ class CastForegroundService : Service() {
                 if (projection != null) {
                     CastRuntime.captureEngine.start(projection, CastRuntime.settings.config)
                 } else {
-                    stopCastingAndService()
+                    promoteDataSyncForeground()
                 }
+                return START_STICKY
+            }
+
+            else -> {
+                CastRuntime.ensureServerStarted(this)
+                promoteDataSyncForeground()
+                acquireLocks()
+                return START_STICKY
             }
         }
-        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        CastRuntime.captureEngine.stop()
+        CastRuntime.stopAnyCasting()
         releaseLocks()
         super.onDestroy()
     }
 
-    private fun stopCastingAndService() {
-        CastRuntime.captureEngine.stop()
-        releaseLocks()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+    private fun promoteDataSyncForeground() {
+        val notif = buildNotification(isCasting = CastRuntime.isAnyCastActive())
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun promoteMediaProjectionForeground() {
+        val notif = buildNotification(isCasting = true)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
+        } catch (_: Throwable) {
+            promoteDataSyncForeground()
+        }
     }
 
     private fun acquireLocks() {
@@ -104,7 +145,7 @@ class CastForegroundService : Service() {
                 wakeLock?.setReferenceCounted(false)
             }
             if (wakeLock?.isHeld != true) {
-                wakeLock?.acquire(6 * 60 * 60 * 1000L) // up to 6 hours
+                wakeLock?.acquire(10 * 60 * 60 * 1000L)
             }
         } catch (_: Exception) {}
 
@@ -135,15 +176,15 @@ class CastForegroundService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "极屏投屏运行状态",
+            "极屏投屏后台保活服务",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "保持局域网手机投屏与车机播放器服务持续运行"
+            description = "保持局域网车机投屏、独立后台虚拟屏与车机视频播放在后台持续运行不被冻结"
         }
         nm.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(isCasting: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -154,40 +195,64 @@ class CastForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val stopIntent = Intent(this, CastForegroundService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPending = PendingIntent.getService(
+        val stopCastPending = PendingIntent.getService(
             this,
             1,
-            stopIntent,
+            Intent(this, CastForegroundService::class.java).apply { action = ACTION_STOP_CAST },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val shutdownPending = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, CastForegroundService::class.java).apply { action = ACTION_SHUTDOWN },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val bestIp = NetworkUtils.discoverLanAddresses().firstOrNull()?.ip ?: "局域网"
         val port = CastRuntime.settings.port
+        val modeDesc = when {
+            CastRuntime.virtualDisplay.isRunning -> "独立后台虚拟屏运行中"
+            CastRuntime.captureEngine.isRunning -> "实时投屏推流中"
+            else -> "后台服务运行中（车机播放不断流）"
+        }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_cast_notif)
-            .setContentTitle("极屏投屏正在向车机推流")
+            .setContentTitle("极屏投屏 · $modeDesc")
             .setContentText("车机浏览器访问：http://$bestIp:$port")
             .setOngoing(true)
             .setContentIntent(openPending)
-            .addAction(0, "停止投屏", stopPending)
-            .build()
+
+        if (isCasting) {
+            builder.addAction(0, "停止投屏", stopCastPending)
+        }
+        builder.addAction(0, "退出服务", shutdownPending)
+        return builder.build()
     }
 
     companion object {
-        const val ACTION_START = "com.carlive.cast.action.START"
-        const val ACTION_STOP = "com.carlive.cast.action.STOP"
+        const val ACTION_KEEP_ALIVE = "com.carlive.cast.action.KEEP_ALIVE"
+        const val ACTION_START_MIRROR = "com.carlive.cast.action.START_MIRROR"
+        const val ACTION_STOP_CAST = "com.carlive.cast.action.STOP_CAST"
+        const val ACTION_SHUTDOWN = "com.carlive.cast.action.SHUTDOWN"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
         private const val CHANNEL_ID = "carlive_cast_channel"
         private const val NOTIFICATION_ID = 1001
 
+        fun ensureKeepAlive(context: Context) {
+            try {
+                val intent = Intent(context, CastForegroundService::class.java).apply {
+                    action = ACTION_KEEP_ALIVE
+                }
+                context.startForegroundService(intent)
+            } catch (_: Throwable) {}
+        }
+
         fun startCasting(context: Context, resultCode: Int, data: Intent) {
             val intent = Intent(context, CastForegroundService::class.java).apply {
-                action = ACTION_START
+                action = ACTION_START_MIRROR
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, data)
             }
@@ -195,10 +260,14 @@ class CastForegroundService : Service() {
         }
 
         fun stopCasting(context: Context) {
-            val intent = Intent(context, CastForegroundService::class.java).apply {
-                action = ACTION_STOP
+            try {
+                val intent = Intent(context, CastForegroundService::class.java).apply {
+                    action = ACTION_STOP_CAST
+                }
+                context.startService(intent)
+            } catch (_: Throwable) {
+                CastRuntime.stopAnyCasting()
             }
-            context.startService(intent)
         }
     }
 }

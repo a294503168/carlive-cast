@@ -124,6 +124,7 @@
     pageFsLabel: $('pageFsLabel'),
 
     cockpitRail: $('cockpitRail'),
+    cockpitStage: $('cockpitStage'),
     railClock: $('railClock'),
     railStatusDot: $('railStatusDot'),
     railStatusLabel: $('railStatusLabel'),
@@ -133,6 +134,7 @@
     btnRailFullscreen: $('btnRailFullscreen'),
 
     homeMediaSubtitle: $('homeMediaSubtitle'),
+    btnHomeMediaTarget: $('btnHomeMediaTarget'),
     btnHomeOpenMedia: $('btnHomeOpenMedia'),
     btnHomeOpenWallpaperFull: $('btnHomeOpenWallpaperFull'),
     btnHomePrev: $('btnHomePrev'),
@@ -144,6 +146,11 @@
     btnHomeRefreshCarLink: $('btnHomeRefreshCarLink'),
     homeCarLinkGrid: $('homeCarLinkGrid'),
     btnMirrorToSplit: $('btnMirrorToSplit'),
+    mirrorDragBar: $('mirrorDragBar'),
+    btnMirrorFloatTop: $('btnMirrorFloatTop'),
+    btnMirrorFloat: $('btnMirrorFloat'),
+    mirrorFloatLabel: $('mirrorFloatLabel'),
+    mirrorCornerResizer: $('mirrorCornerResizer'),
 
     mirrorPanel: $('mirrorPanel'),
     mirrorViewport: $('mirrorViewport'),
@@ -282,7 +289,11 @@
     wsReconnectTimer: null,
     mirrorConnected: false,
     mirrorActive: false,
+    virtualDisplayActive: false,
     mirrorFrozen: false,
+    mirrorFloating: false,
+    floatRect: { x: 132, y: 28, w: 420, h: 720 },
+    homeMediaTarget: 'car', // 'car' | 'phone'
     touchServiceEnabled: false,
     touchInteractive: true,
     carLinkApps: [],
@@ -423,6 +434,9 @@
   }
 
   function setLayoutMode(mode) {
+    if (mode === 'mirror-only' || mode === 'player-only') {
+      setMirrorFloating(false, true);
+    }
     state.layoutMode = mode;
     document.body.classList.remove('layout-home', 'layout-split', 'layout-mirror-only', 'layout-player-only');
     document.body.classList.add(`layout-${mode}`);
@@ -432,10 +446,54 @@
     });
 
     syncFullscreenButtons();
-    if (mode === 'split') {
+    if (mode === 'split' || mode === 'home') {
       updateMirrorWidth();
     } else {
       document.body.classList.toggle('compact-dock', window.innerWidth < 820);
+    }
+    requestAnimationFrame(() => {
+      layoutMirrorCanvas();
+      resizeWallpaperCanvas();
+      scheduleViewportHint(true);
+    });
+  }
+
+  function applyFloatRect() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const w = Math.max(280, Math.min(vw - 24, Math.round(state.floatRect.w)));
+    const h = Math.max(320, Math.min(vh - 24, Math.round(state.floatRect.h)));
+    const x = Math.max(8, Math.min(vw - w - 8, Math.round(state.floatRect.x)));
+    const y = Math.max(8, Math.min(vh - h - 8, Math.round(state.floatRect.y)));
+    state.floatRect = { x, y, w, h };
+    el.mirrorPanel.style.left = `${x}px`;
+    el.mirrorPanel.style.top = `${y}px`;
+    el.mirrorPanel.style.width = `${w}px`;
+    el.mirrorPanel.style.height = `${h}px`;
+  }
+
+  function setMirrorFloating(floating, silent = false) {
+    state.mirrorFloating = floating;
+    el.mirrorPanel.classList.toggle('is-floating', floating);
+    document.body.classList.toggle('mirror-floating', floating);
+    if (el.mirrorFloatLabel) el.mirrorFloatLabel.textContent = floating ? '贴边' : '浮窗';
+    if (el.btnMirrorFloat) el.btnMirrorFloat.classList.toggle('active', floating);
+
+    if (floating) {
+      if (state.layoutMode === 'mirror-only' || state.layoutMode === 'player-only') {
+        state.layoutMode = 'home';
+        document.body.classList.remove('layout-mirror-only', 'layout-player-only', 'layout-split');
+        document.body.classList.add('layout-home');
+      }
+      applyFloatRect();
+      if (!silent) showToast('已切换自由浮窗：拖顶部移动位置，拖右下角自由调整长宽');
+    } else {
+      el.mirrorPanel.style.left = '';
+      el.mirrorPanel.style.top = '';
+      el.mirrorPanel.style.width = '';
+      el.mirrorPanel.style.height = '';
+      updateMirrorWidth();
+      if (!silent) showToast('投屏窗口已恢复停靠');
     }
     requestAnimationFrame(() => {
       layoutMirrorCanvas();
@@ -498,19 +556,21 @@
   }
 
   function updateMirrorWidth() {
-    if (state.layoutMode !== 'split') return;
-    const vw = window.innerWidth;
+    if (state.mirrorFloating) return;
+    if (state.layoutMode !== 'split' && state.layoutMode !== 'home') return;
+    const stageWidth = el.cockpitStage ? el.cockpitStage.clientWidth : window.innerWidth;
+    const vw = stageWidth > 200 ? stageWidth : window.innerWidth;
     let px;
     if (state.widthMode === 'auto') {
       px = computeAutoMirrorWidth();
     } else if (state.widthMode === 'custom') {
-      px = Math.max(300, Math.min(Math.round(vw * 0.68), state.customWidthPx));
+      px = Math.max(280, Math.min(Math.round(vw * 0.68), state.customWidthPx));
     } else {
       const pct = parseFloat(state.widthMode) || 35;
-      px = Math.max(300, Math.min(Math.round(vw * 0.68), Math.round((vw * pct) / 100)));
+      px = Math.max(280, Math.min(Math.round(vw * 0.68), Math.round((vw * pct) / 100)));
     }
     document.documentElement.style.setProperty('--mirror-width', `${px}px`);
-    document.body.classList.toggle('compact-dock', vw - px < 800);
+    document.body.classList.toggle('compact-dock', window.innerWidth - px < 800);
     layoutMirrorCanvas();
     resizeWallpaperCanvas();
   }
@@ -548,51 +608,130 @@
 
   function setupSplitResizer() {
     let dragging = false;
+    let pointerId = null;
 
-    const onStart = (e) => {
-      if (state.layoutMode !== 'split') return;
+    el.splitResizer.addEventListener('pointerdown', (e) => {
+      if (state.mirrorFloating) return;
+      if (state.layoutMode !== 'split' && state.layoutMode !== 'home') return;
       dragging = true;
+      pointerId = e.pointerId;
       document.body.classList.add('resizing');
+      try { el.splitResizer.setPointerCapture(e.pointerId); } catch (_) {}
       e.preventDefault();
-    };
+    });
 
-    const onMove = (clientX) => {
-      if (!dragging) return;
-      const vw = window.innerWidth;
-      const clamped = Math.max(300, Math.min(Math.round(vw * 0.68), Math.round(clientX)));
+    el.splitResizer.addEventListener('pointermove', (e) => {
+      if (!dragging || e.pointerId !== pointerId) return;
+      const stageRect = el.cockpitStage.getBoundingClientRect();
+      const rawW = e.clientX - stageRect.left;
+      const clamped = Math.max(280, Math.min(Math.round(stageRect.width * 0.7), Math.round(rawW)));
       state.widthMode = 'custom';
       state.customWidthPx = clamped;
       localStorage.setItem(STORAGE_KEYS.widthMode, 'custom');
       localStorage.setItem(STORAGE_KEYS.mirrorWidth, String(clamped));
       document.documentElement.style.setProperty('--mirror-width', `${clamped}px`);
+      document.body.classList.toggle('compact-dock', window.innerWidth - clamped < 800);
       syncConfigPills();
       layoutMirrorCanvas();
       resizeWallpaperCanvas();
-    };
+    });
 
-    const onEnd = () => {
-      if (!dragging) return;
+    const finishSplitDrag = (e) => {
+      if (!dragging || (pointerId !== null && e.pointerId !== pointerId)) return;
       dragging = false;
+      pointerId = null;
       document.body.classList.remove('resizing');
+      scheduleViewportHint(true);
     };
 
-    el.splitResizer.addEventListener('mousedown', onStart);
-    window.addEventListener('mousemove', (e) => onMove(e.clientX));
-    window.addEventListener('mouseup', onEnd);
-
-    el.splitResizer.addEventListener('touchstart', onStart, { passive: false });
-    window.addEventListener('touchmove', (e) => {
-      if (dragging && e.touches[0]) onMove(e.touches[0].clientX);
-    }, { passive: true });
-    window.addEventListener('touchend', onEnd);
+    el.splitResizer.addEventListener('pointerup', finishSplitDrag);
+    el.splitResizer.addEventListener('pointercancel', finishSplitDrag);
 
     el.splitResizer.addEventListener('dblclick', () => {
       state.widthMode = 'auto';
       localStorage.setItem(STORAGE_KEYS.widthMode, 'auto');
       syncConfigPills();
       updateMirrorWidth();
+      scheduleViewportHint(true);
       showToast('左侧投屏已自动贴合手机画面比例');
     });
+
+    // Free-Float Window Drag (Top Bar) + Corner Resize (Bottom-Right Handle)
+    if (el.mirrorDragBar) {
+      let moving = false;
+      let movePid = null;
+      let startX = 0;
+      let startY = 0;
+      let originX = 0;
+      let originY = 0;
+
+      el.mirrorDragBar.addEventListener('pointerdown', (e) => {
+        if (!state.mirrorFloating) return;
+        if (e.target.closest('button')) return;
+        moving = true;
+        movePid = e.pointerId;
+        startX = e.clientX;
+        startY = e.clientY;
+        originX = state.floatRect.x;
+        originY = state.floatRect.y;
+        try { el.mirrorDragBar.setPointerCapture(e.pointerId); } catch (_) {}
+        e.preventDefault();
+      });
+
+      el.mirrorDragBar.addEventListener('pointermove', (e) => {
+        if (!moving || e.pointerId !== movePid) return;
+        state.floatRect.x = originX + (e.clientX - startX);
+        state.floatRect.y = originY + (e.clientY - startY);
+        applyFloatRect();
+      });
+
+      const stopMove = (e) => {
+        if (!moving || e.pointerId !== movePid) return;
+        moving = false;
+        movePid = null;
+      };
+      el.mirrorDragBar.addEventListener('pointerup', stopMove);
+      el.mirrorDragBar.addEventListener('pointercancel', stopMove);
+    }
+
+    if (el.mirrorCornerResizer) {
+      let resizing = false;
+      let resPid = null;
+      let startX = 0;
+      let startY = 0;
+      let originW = 0;
+      let originH = 0;
+
+      el.mirrorCornerResizer.addEventListener('pointerdown', (e) => {
+        if (!state.mirrorFloating) return;
+        resizing = true;
+        resPid = e.pointerId;
+        startX = e.clientX;
+        startY = e.clientY;
+        originW = state.floatRect.w;
+        originH = state.floatRect.h;
+        try { el.mirrorCornerResizer.setPointerCapture(e.pointerId); } catch (_) {}
+        e.preventDefault();
+        e.stopPropagation();
+      });
+
+      el.mirrorCornerResizer.addEventListener('pointermove', (e) => {
+        if (!resizing || e.pointerId !== resPid) return;
+        state.floatRect.w = originW + (e.clientX - startX);
+        state.floatRect.h = originH + (e.clientY - startY);
+        applyFloatRect();
+        layoutMirrorCanvas();
+      });
+
+      const stopResize = (e) => {
+        if (!resizing || e.pointerId !== resPid) return;
+        resizing = false;
+        resPid = null;
+        scheduleViewportHint(true);
+      };
+      el.mirrorCornerResizer.addEventListener('pointerup', stopResize);
+      el.mirrorCornerResizer.addEventListener('pointercancel', stopResize);
+    }
   }
 
   // ==================== Auto-Hide Cockpit HUD ====================
@@ -689,7 +828,7 @@
       state.disconnectDismissed = false;
       el.mirrorStandby.classList.add('hidden');
       el.miniDisconnectPill.classList.add('hidden');
-      updateMirrorStatus('connected', '投屏中');
+      updateMirrorStatus('connected', state.virtualDisplayActive ? '后台独立屏' : '投屏中');
       if (state.autoCollapsedByStop && state.layoutMode === 'player-only') {
         state.autoCollapsedByStop = false;
         setLayoutMode(state.prevLayoutBeforeStop || 'home');
@@ -873,6 +1012,12 @@
         el.mirrorMetrics.textContent = '';
         updateMirrorStatus('connecting', '待手机投屏');
         handleMirrorStoppedOrOffline('手机已停止投屏 · 保持壁纸', false);
+      }
+      if (typeof msg.virtualDisplayActive === 'boolean') {
+        state.virtualDisplayActive = msg.virtualDisplayActive;
+        if (state.mirrorActive) {
+          updateMirrorStatus('connected', msg.virtualDisplayActive ? '后台独立屏' : '投屏中');
+        }
       }
       if (typeof msg.touchControlEnabled === 'boolean') {
         state.touchServiceEnabled = msg.touchControlEnabled;
@@ -2303,16 +2448,52 @@
     if (el.btnRailFullscreen) el.btnRailFullscreen.addEventListener('click', togglePageFullscreen);
     if (el.btnMirrorToSplit) el.btnMirrorToSplit.addEventListener('click', () => setLayoutMode('split'));
 
-    // Home Modular Media Widget buttons
+    // Home Modular Media Widget buttons (Car Player <-> Phone Background Music switcher!)
+    const sendPhoneMediaAction = (action) => {
+      if (!sendWsCommand({ type: 'phone_media', action })) {
+        fetch('/api/phone/media', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action }),
+        }).catch(() => {});
+      }
+    };
+
+    if (el.btnHomeMediaTarget) {
+      el.btnHomeMediaTarget.addEventListener('click', () => {
+        state.homeMediaTarget = state.homeMediaTarget === 'car' ? 'phone' : 'car';
+        el.btnHomeMediaTarget.textContent = state.homeMediaTarget === 'phone' ? '控:手机音乐' : '控:车机';
+        if (el.homeMediaSubtitle) {
+          el.homeMediaSubtitle.textContent = state.homeMediaTarget === 'phone'
+            ? '当前：直控手机后台音乐（QQ音乐/网易云/汽水音乐等）'
+            : '当前：车机播放器 · 点击「控:车机」可切换控手机后台音乐';
+        }
+        showToast(state.homeMediaTarget === 'phone' ? '已切换：主页按键直接控制手机后台音乐' : '已切换：主页按键控制车机播放器/壁纸');
+      });
+    }
+
+    if (el.btnMirrorFloat) el.btnMirrorFloat.addEventListener('click', () => setMirrorFloating(!state.mirrorFloating));
+    if (el.btnMirrorFloatTop) el.btnMirrorFloatTop.addEventListener('click', () => setMirrorFloating(!state.mirrorFloating));
+
     if (el.btnHomeOpenMedia) el.btnHomeOpenMedia.addEventListener('click', () => {
       el.playlistDrawer.classList.add('open');
       el.playerPanel.classList.add('drawer-open');
     });
     if (el.btnHomeOpenWallpaperFull) el.btnHomeOpenWallpaperFull.addEventListener('click', togglePlayerFullscreen);
-    if (el.btnHomePrev) el.btnHomePrev.addEventListener('click', () => playStep(-1));
-    if (el.btnHomeNext) el.btnHomeNext.addEventListener('click', () => playStep(1));
-    if (el.btnHomePlayPause) el.btnHomePlayPause.addEventListener('click', () => el.btnPlayPause.click());
+    if (el.btnHomePrev) el.btnHomePrev.addEventListener('click', () => {
+      if (state.homeMediaTarget === 'phone') { sendPhoneMediaAction('prev'); showToast('手机后台：上一曲'); }
+      else playStep(-1);
+    });
+    if (el.btnHomeNext) el.btnHomeNext.addEventListener('click', () => {
+      if (state.homeMediaTarget === 'phone') { sendPhoneMediaAction('next'); showToast('手机后台：下一曲'); }
+      else playStep(1);
+    });
+    if (el.btnHomePlayPause) el.btnHomePlayPause.addEventListener('click', () => {
+      if (state.homeMediaTarget === 'phone') { sendPhoneMediaAction('play_pause'); showToast('手机后台：播放/暂停'); }
+      else el.btnPlayPause.click();
+    });
     if (el.btnHomeMute) el.btnHomeMute.addEventListener('click', () => {
+      if (state.homeMediaTarget === 'phone') { sendPhoneMediaAction('mute'); showToast('手机后台：静音切换'); return; }
       if (state.playerMode === 'wallpaper' && state.wallpaperMediaId) {
         el.btnWallpaperMute.click();
         el.btnHomeMute.textContent = state.wallpaperMuted ? '🔇' : '🔊';
