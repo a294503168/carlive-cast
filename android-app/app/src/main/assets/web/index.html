@@ -50,10 +50,6 @@
     <div class="dock-divider"></div>
 
     <div class="dock-actions">
-      <button id="btnSwitchPhone" class="icon-pill-btn" title="切换或连接车内其他手机（不中断视频播放）">
-        <span class="btn-ico">⇄</span>
-        <span class="btn-lbl">切手机</span>
-      </button>
       <button id="btnTheme" class="icon-pill-btn" title="切换夜间/日间主题">
         <span class="btn-ico" id="themeIcon">☾</span>
         <span class="btn-lbl" id="themeLabel">夜间</span>
@@ -120,7 +116,6 @@
       </nav>
 
       <div class="rail-bottom">
-        <button id="btnRailPhone" class="rail-mini-btn" title="切换/连接其他手机（不断视频）">⇄</button>
         <button id="btnRailTheme" class="rail-mini-btn" title="切换夜间/日间">
           <span id="railThemeIcon">☾</span>
         </button>
@@ -211,7 +206,6 @@
               </div>
               <div class="standby-actions">
                 <button id="btnReconnectMirror" class="primary-pill-btn">重新连接</button>
-                <button id="btnStandbySwitchPhone" class="ghost-pill-btn">换手机</button>
                 <button id="btnPureWallpaperMode" class="ghost-pill-btn">纯壁纸</button>
                 <button id="btnHideStandby" class="ghost-pill-btn">隐藏</button>
               </div>
@@ -318,8 +312,8 @@
               </div>
             </div>
 
-            <!-- HTML5 Video Element (MP4 / WebM / Phone Local Video / HLS M3U8 / Direct Video Push) -->
-            <video id="mediaVideo" class="media-video hidden" playsinline webkit-playsinline preload="metadata" referrerpolicy="no-referrer"></video>
+            <!-- HTML5 Video Element (MP4 / WebM / Phone Local Video / HLS M3U8 / Direct DLNA Video Push) -->
+            <video id="mediaVideo" class="media-video hidden" playsinline webkit-playsinline preload="auto" referrerpolicy="no-referrer"></video>
 
             <!-- Buffering Spinner -->
             <div id="playerLoader" class="player-loader hidden" aria-hidden="true">
@@ -599,7 +593,7 @@
 
         <!-- Open-Source License Attribution Footer -->
         <div class="oss-footer-bar">
-          <span><strong>极屏投屏 Live v2.2.1</strong> · MIT License 开源免费 · 屏幕镜像 + 视频直推 (DLNA) 多手机接力</span>
+          <span><strong>极屏投屏 Live v2.2.2</strong> · MIT License 开源免费 · 屏幕镜像 + DLNA 独立直连断联续播</span>
           <span>第三方致谢：hls.js / ZXing / AndroidX / Kotlin (Apache-2.0)</span>
         </div>
       </div>
@@ -667,7 +661,6 @@
     <span class="status-dot offline" id="miniDisconnectDot"></span>
     <span id="miniDisconnectText">离线壁纸中</span>
     <button id="btnMiniRestoreSplit" class="mini-pill-action" title="返回主页或双屏">主页</button>
-    <button id="btnMiniSwitchPhone" class="mini-pill-action" title="切换连接车内其他手机（不断视频）">换手机</button>
     <button id="btnMiniReconnect" class="mini-pill-action" title="尝试重新连接当前手机">重连</button>
     <button id="btnMiniDismiss" class="mini-pill-action dismiss" title="立即隐藏提示">✕</button>
   </div>

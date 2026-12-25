@@ -24,6 +24,7 @@
     autoWallpaperOnStop: 'carlive_auto_wp_on_stop',
     disconnectMode: 'carlive_disconnect_mode_v2',
     dlnaKeepOnStop: 'carlive_dlna_keep_on_stop',
+    lastDlnaVideo: 'carlive_last_dlna_video_v1',
     knownPhones: 'carlive_known_phones_v1',
   };
 
@@ -328,6 +329,7 @@
     dlnaAutoMuted: false,
     dlnaLastSyncAt: 0,
     dlnaPlaybackSource: 'direct', // 'direct' | 'relay'
+    dlnaNativeHlsTried: false,
     dlnaHlsFallbackTried: false,
     dlnaRelayTried: false,
     dlnaDirectMidRetryTried: false,
@@ -1203,14 +1205,12 @@
       state.mirrorActive = false;
       state.reconnectFailCount++;
       el.mirrorMetrics.textContent = '';
-      updateMirrorStatus('offline', '已断联·重连中');
+      updateMirrorStatus('offline', '已断联');
       const keepReason = state.playerMode === 'video'
-        ? '手机已断联 · 当前视频继续播放（可点换手机接入其他手机）'
+        ? '手机已断联 · 浏览器正在独立续播当前视频'
         : '手机连接已断开 · 离线壁纸中';
       handleMirrorStoppedOrOffline(keepReason, true);
-      if (state.reconnectFailCount >= 2 && state.knownPhones.length > 1) {
-        tryAutoFailoverToOtherPhone();
-      }
+      // Do NOT auto-switch to other phones; keep standalone playback undisturbed
       scheduleReconnect();
     };
 
@@ -1271,28 +1271,46 @@
     }
 
     if (msg.type === 'dlna_play' && (msg.directUrl || msg.url)) {
-      const directUrl = msg.directUrl || msg.url || '';
+      const directUrl = (msg.directUrl || msg.url || '').trim();
       const relayUrl = msg.relayUrl ? apiUrl(msg.relayUrl) : '';
+      const isHls = !!msg.isHls || /\.m3u8(\?.*)?$/i.test(directUrl);
+      const canNativeHls = !!(el.mediaVideo.canPlayType && el.mediaVideo.canPlayType('application/vnd.apple.mpegurl'));
+
       state.dlnaActive = true;
       state.dlnaSessionId = msg.sessionId || Date.now();
       state.dlnaPlaybackSource = directUrl ? 'direct' : 'relay';
+      state.dlnaNativeHlsTried = isHls && canNativeHls && !!directUrl;
       state.dlnaHlsFallbackTried = false;
       state.dlnaRelayTried = !directUrl;
       state.dlnaDirectMidRetryTried = false;
       state.dlnaAutoMuted = false;
       state.dlnaSavedTime = 0;
+
+      // Persist direct DLNA URL in browser localStorage so video survives phone disconnect cleanly
+      if (directUrl) {
+        try {
+          localStorage.setItem(STORAGE_KEYS.lastDlnaVideo, JSON.stringify({
+            title: msg.title || '视频直推',
+            directUrl,
+            isHls,
+            savedAt: Date.now(),
+          }));
+        } catch (_) {}
+      }
+
       if (state.layoutMode === 'mirror-only') {
         setLayoutMode(state.mirrorActive ? 'split' : 'player-only');
       }
-      showToast(`收到视频直推：${msg.title || '视频'}（直连片源·断联续播）`);
+      showToast(`收到 DLNA 视频直推：${msg.title || '视频'}（独立直连·手机断开也能继续播）`);
       playTrack({
         id: `dlna_${state.dlnaSessionId}`,
         title: msg.title || '视频直推',
         url: directUrl || relayUrl,
         directUrl,
         relayUrl,
-        sourceLabel: '视频直推',
-        isHls: !!msg.isHls,
+        sourceLabel: directUrl ? '视频直推 · 独立直连' : '视频直推 · 手机中转',
+        isHls,
+        preferNativeHls: isHls && canNativeHls && !!directUrl,
         isDlna: true,
       });
       syncDlnaStateToPhone('TRANSITIONING', true);
@@ -2134,46 +2152,63 @@
   function tryDlnaFallbackOrRecover(track, reasonLabel = '') {
     if (!track || !track.isDlna) return false;
     const savedPos = state.dlnaSavedTime > 1.5 ? state.dlnaSavedTime : 0;
+    const canNativeHls = !!(el.mediaVideo.canPlayType && el.mediaVideo.canPlayType('application/vnd.apple.mpegurl'));
 
-    // 1. If direct URL failed without HLS, try direct URL with Hls.js first (opaque M3U8 URL)
-    if (state.dlnaPlaybackSource === 'direct' && !track.isHls && !state.dlnaHlsFallbackTried && window.Hls && window.Hls.isSupported()) {
+    // 1. Direct URL: if native HLS failed, try Hls.js on directUrl (still phone-independent!)
+    if (state.dlnaPlaybackSource === 'direct' && track.preferNativeHls && !state.dlnaHlsFallbackTried && window.Hls && window.Hls.isSupported()) {
       state.dlnaHlsFallbackTried = true;
-      playTrack({ ...track, isHls: true, resumeAt: savedPos });
+      playTrack({ ...track, isHls: true, preferNativeHls: false, sourceLabel: '视频直推 · 独立直连', resumeAt: savedPos });
       return true;
     }
 
-    // 2. If direct URL failed (e.g., CORS / restricted hotspot), fall back to phone LAN bridge
-    if (state.dlnaPlaybackSource === 'direct' && track.relayUrl && !state.dlnaRelayTried) {
+    // 2. Direct URL: if Hls.js failed (e.g., CDN CORS) and browser supports native HLS, try native <video> on directUrl (NO CORS!)
+    if (state.dlnaPlaybackSource === 'direct' && track.isHls && !track.preferNativeHls && !state.dlnaNativeHlsTried && canNativeHls) {
+      state.dlnaNativeHlsTried = true;
+      playTrack({ ...track, preferNativeHls: true, sourceLabel: '视频直推 · 独立直连', resumeAt: savedPos });
+      return true;
+    }
+
+    // 3. Direct URL: if direct MP4 failed without HLS, try Hls.js on directUrl (opaque M3U8 URL, still phone-independent!)
+    if (state.dlnaPlaybackSource === 'direct' && !track.isHls && !state.dlnaHlsFallbackTried && window.Hls && window.Hls.isSupported()) {
+      state.dlnaHlsFallbackTried = true;
+      playTrack({ ...track, isHls: true, preferNativeHls: false, sourceLabel: '视频直推 · 独立直连', resumeAt: savedPos });
+      return true;
+    }
+
+    // 4. Only if ALL direct-to-CDN attempts failed (e.g. strict CORS or car has no direct internet), fall back to phone LAN bridge
+    if (state.dlnaPlaybackSource === 'direct' && track.relayUrl && !state.dlnaRelayTried && state.mirrorConnected) {
       state.dlnaRelayTried = true;
       state.dlnaPlaybackSource = 'relay';
       state.dlnaHlsFallbackTried = false;
       playTrack({
         ...track,
         url: track.relayUrl,
-        sourceLabel: '视频直推·中转',
+        sourceLabel: '视频直推 · 手机中转',
         isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl || ''),
+        preferNativeHls: false,
         resumeAt: savedPos,
       });
       return true;
     }
 
-    // 3. If phone LAN bridge failed without HLS, try HLS on relay
-    if (state.dlnaPlaybackSource === 'relay' && !track.isHls && !state.dlnaHlsFallbackTried && window.Hls && window.Hls.isSupported()) {
+    // 5. If phone LAN bridge failed without HLS, try HLS on relay
+    if (state.dlnaPlaybackSource === 'relay' && !track.isHls && !state.dlnaHlsFallbackTried && window.Hls && window.Hls.isSupported() && state.mirrorConnected) {
       state.dlnaHlsFallbackTried = true;
-      playTrack({ ...track, isHls: true, resumeAt: savedPos });
+      playTrack({ ...track, isHls: true, preferNativeHls: false, resumeAt: savedPos });
       return true;
     }
 
-    // 4. Mid-playback recovery: if phone disconnected while relaying, try switching back to directUrl at savedPos!
+    // 6. Mid-playback recovery: if phone disconnected while relaying, try switching to directUrl at savedPos!
     if (state.dlnaPlaybackSource === 'relay' && track.directUrl && !state.dlnaDirectMidRetryTried && savedPos > 1) {
       state.dlnaDirectMidRetryTried = true;
       state.dlnaPlaybackSource = 'direct';
-      showToast('手机已断联，正在切换直连片源继续播放…');
+      showToast('手机已断联，正在切换独立直连继续播放…');
       playTrack({
         ...track,
         url: track.directUrl,
-        sourceLabel: '视频直推·直连',
+        sourceLabel: '视频直推 · 独立直连',
         isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl),
+        preferNativeHls: canNativeHls && /\.m3u8(\?.*)?$/i.test(track.directUrl),
         resumeAt: savedPos,
       });
       return true;
@@ -2207,12 +2242,15 @@
     destroyHls();
     const url = track.url;
     const isHls = /\.m3u8(\?.*)?$/i.test(url) || !!track.isHls;
+    const useHlsJs = isHls && !track.preferNativeHls && window.Hls && window.Hls.isSupported();
     const resumeAt = typeof track.resumeAt === 'number' && track.resumeAt > 1 ? track.resumeAt : 0;
 
-    if (isHls && window.Hls && window.Hls.isSupported()) {
+    if (useHlsJs) {
       const hls = new window.Hls({
         enableWorker: true,
-        lowLatencyMode: true,
+        lowLatencyMode: false,
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
         backBufferLength: 30,
       });
       state.hls = hls;

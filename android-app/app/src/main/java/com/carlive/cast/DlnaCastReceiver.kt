@@ -688,7 +688,10 @@ class DlnaCastReceiver(
     private fun handleAvTransportSoap(action: String, body: String, remoteIp: String): String {
         return when (action) {
             "SetAVTransportURI" -> {
-                val uri = unescapeXml(extractTagValue(body, "CurrentURI").trim())
+                val uri = unescapeXml(extractTagValue(body, "CurrentURI"))
+                    .replace("\r", "")
+                    .replace("\n", "")
+                    .trim()
                 val metaRaw = unescapeXml(extractTagValue(body, "CurrentURIMetaData").trim())
                 val title = extractTitleFromMeta(metaRaw).ifBlank { deriveTitleFromUri(uri) }
                 if (uri.isNotBlank()) {

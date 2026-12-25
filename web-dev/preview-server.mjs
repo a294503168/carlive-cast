@@ -312,6 +312,42 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (pathname === '/api/sim/dlna' && req.method === 'POST') {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      let data = {};
+      try { data = JSON.parse(body || '{}'); } catch (_) {}
+      const payload = {
+        type: 'dlna_play',
+        sessionId: Date.now(),
+        title: data.title || 'B站模拟 DLNA 视频 (Big Buck Bunny)',
+        directUrl: data.directUrl || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+        relayUrl: '/api/dlna/media?sid=1',
+        url: data.directUrl || 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+        isHls: data.isHls !== false,
+      };
+      for (const s of wsClients) wsSendJson(s, payload);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, clients: wsClients.size }));
+    });
+    return;
+  }
+
+  if (pathname === '/api/sim/disconnect' && req.method === 'POST') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end('{"ok":true}');
+    setTimeout(() => {
+      for (const s of wsClients) {
+        try { s.destroy(); } catch (_) {}
+      }
+      wsClients.clear();
+      server.close();
+      process.exit(0);
+    }, 80);
+    return;
+  }
+
   if (pathname === '/api/playlist' && req.method === 'POST') {
     let body = '';
     req.on('data', (c) => (body += c));
