@@ -28,6 +28,7 @@
         <package android:name="com.baidu.carlife.samsung" />
         <package android:name="com.baidu.carlifevehicle" />
         <package android:name="com.miui.carlink" />
+        <package android:name="com.xiaomi.carlink" />
         <package android:name="com.huawei.hicar" />
         <package android:name="com.hihonor.carlink" />
         <package android:name="com.heytap.carlink" />

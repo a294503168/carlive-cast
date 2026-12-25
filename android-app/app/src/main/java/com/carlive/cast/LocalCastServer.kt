@@ -286,6 +286,12 @@ class LocalCastServer(
                     sendJson(output, 200, CarLinkLauncher.scanAppsJson(appContext).toString())
                 }
 
+                path == "/api/carlink/inspect" && method == "GET" -> {
+                    val pkg = parseQueryParams(query)["pkg"]?.trim().orEmpty()
+                    val acts = if (pkg.isNotEmpty()) CarLinkLauncher.inspectExportedActivitiesJson(appContext, pkg) else org.json.JSONArray()
+                    sendJson(output, 200, JSONObject().put("packageName", pkg).put("exportedActivities", acts).toString())
+                }
+
                 path == "/api/carlink/launch" && method == "POST" -> {
                     val body = readBody(input, headers)
                     val obj = JSONObject(body)
