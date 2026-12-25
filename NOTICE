@@ -1,0 +1,30 @@
+CarLive Cast (极屏投屏 Live)
+Copyright (c) 2026 a294503168
+
+This project is open-source software licensed under the MIT License (see LICENSE).
+All code and UI assets in this repository are independently authored and run 100% locally over LAN with no remote servers or telemetry.
+
+Third-Party Open-Source Software Notices
+========================================
+
+This project bundles or depends on the following open-source libraries, each governed by its own license:
+
+1. hls.js
+   - Repository: https://github.com/video-dev/hls.js
+   - License: Apache License 2.0
+   - Usage: Bundled locally at android-app/app/src/main/assets/web/vendor/hls.min.js for offline-capable HLS (.m3u8) playback in car head-unit browsers.
+
+2. ZXing ("Zebra Crossing") Core
+   - Repository: https://github.com/zxing/zxing
+   - License: Apache License 2.0
+   - Usage: Local QR code bitmap generation inside the Android companion app.
+
+3. AndroidX & Material Components for Android
+   - Repository: https://github.com/androidx/androidx & https://github.com/material-components/material-components-android
+   - License: Apache License 2.0
+   - Usage: Native Android UI framework and compatibility components.
+
+4. Kotlin Standard Library & Kotlinx Coroutines
+   - Repository: https://github.com/JetBrains/kotlin & https://github.com/Kotlin/kotlinx.coroutines
+   - License: Apache License 2.0
+   - Usage: Android application runtime.

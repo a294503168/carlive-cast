@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.CarLiveCast" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/accent_mint</item>
+        <item name="colorPrimaryVariant">@color/accent_violet</item>
+        <item name="colorOnPrimary">@color/accent_dark_text</item>
+        <item name="colorSecondary">@color/accent_violet</item>
+        <item name="android:windowBackground">@color/bg_deep</item>
+        <item name="android:statusBarColor">@color/bg_deep</item>
+        <item name="android:navigationBarColor">@color/bg_deep</item>
+    </style>
+</resources>

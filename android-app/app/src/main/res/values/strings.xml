@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">极屏投屏</string>
+    <string name="accessibility_service_label">极屏投屏 · 车机反向触控</string>
+    <string name="accessibility_service_desc">允许在车机浏览器中通过点击、滑动和导航键反向操作手机屏幕（仅在局域网投屏时响应，不收集任何个人数据）。</string>
+</resources>

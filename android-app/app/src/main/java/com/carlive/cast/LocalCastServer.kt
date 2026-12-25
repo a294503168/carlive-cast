@@ -1,0 +1,781 @@
+package com.carlive.cast
+
+import android.content.Context
+import android.os.Build
+import android.util.Base64
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.FileInputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+class LocalCastServer(
+    private val context: Context,
+    private val settings: CastSettings,
+    private val mediaRepository: MediaRepository,
+    private val captureEngine: ScreenCaptureEngine,
+    private val onClientCountChanged: (Int) -> Unit,
+    private val onConfigChangedFromWeb: (CastConfig) -> Unit
+) {
+    private val appContext = context.applicationContext
+    private val running = AtomicBoolean(false)
+    private var serverSocket: ServerSocket? = null
+    private var acceptExecutor: ExecutorService? = null
+    private var clientExecutor: ExecutorService? = null
+    private var broadcastExecutor: ExecutorService? = null
+
+    private val wsClients = CopyOnWriteArrayList<WsClient>()
+
+    @Volatile
+    var boundPort: Int = 8080
+        private set
+
+    val isRunning: Boolean
+        get() = running.get()
+
+    val connectedClientCount: Int
+        get() = wsClients.size
+
+    fun start(port: Int): Boolean {
+        if (running.get()) {
+            if (boundPort == port) return true
+            stop()
+        }
+        return try {
+            val ss = ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(port))
+            }
+            serverSocket = ss
+            boundPort = port
+            running.set(true)
+            acceptExecutor = Executors.newSingleThreadExecutor()
+            clientExecutor = Executors.newCachedThreadPool()
+            broadcastExecutor = Executors.newSingleThreadExecutor()
+
+            acceptExecutor?.execute {
+                while (running.get()) {
+                    try {
+                        val socket = ss.accept()
+                        clientExecutor?.execute { handleClientSocket(socket) }
+                    } catch (_: IOException) {
+                        if (!running.get()) break
+                    }
+                }
+            }
+            true
+        } catch (_: Exception) {
+            stop()
+            false
+        }
+    }
+
+    fun stop() {
+        running.set(false)
+        wsClients.forEach { it.closeQuietly() }
+        wsClients.clear()
+        onClientCountChanged(0)
+        try { serverSocket?.close() } catch (_: Exception) {}
+        serverSocket = null
+        acceptExecutor?.shutdownNow()
+        clientExecutor?.shutdownNow()
+        broadcastExecutor?.shutdownNow()
+        acceptExecutor = null
+        clientExecutor = null
+        broadcastExecutor = null
+    }
+
+    fun broadcastJson(json: JSONObject) {
+        val payload = json.toString()
+        // ALWAYS dispatch socket writes off the calling thread to prevent NetworkOnMainThreadException!
+        val exec = broadcastExecutor ?: return
+        if (exec.isShutdown) return
+        try {
+            exec.execute {
+                wsClients.forEach { client ->
+                    if (!client.sendText(payload)) {
+                        client.closeQuietly()
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun broadcastMeta() {
+        val meta = JSONObject().apply {
+            put("type", "meta")
+            put("phoneName", getPhoneDisplayName())
+            put("mirrorActive", captureEngine.isRunning)
+            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
+            put("width", captureEngine.captureWidth)
+            put("height", captureEngine.captureHeight)
+            put("clients", wsClients.size)
+            put("config", settings.config.toJson())
+        }
+        broadcastJson(meta)
+    }
+
+    private fun getPhoneDisplayName(): String {
+        val brand = Build.MANUFACTURER?.replaceFirstChar { it.uppercase() } ?: ""
+        val model = Build.MODEL ?: "Android"
+        return if (model.startsWith(brand, ignoreCase = true)) model else "$brand $model".trim()
+    }
+
+    private fun handleClientSocket(socket: Socket) {
+        var keepOpenForWebSocket = false
+        try {
+            socket.tcpNoDelay = true
+            socket.soTimeout = 15_000
+            val input = BufferedInputStream(socket.getInputStream(), 16384)
+            val output = socket.getOutputStream()
+
+            val requestLine = readAsciiLine(input) ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0].uppercase()
+            val rawTarget = parts[1]
+
+            val headers = mutableMapOf<String, String>()
+            while (true) {
+                val line = readAsciiLine(input) ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val key = line.substring(0, colon).trim().lowercase()
+                    val value = line.substring(colon + 1).trim()
+                    headers[key] = value
+                }
+            }
+
+            val qIdx = rawTarget.indexOf('?')
+            val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+
+            // Handle CORS preflight
+            if (method == "OPTIONS") {
+                sendSimpleResponse(output, 204, "No Content", "text/plain", ByteArray(0))
+                return
+            }
+
+            // WebSocket upgrade endpoint for low-latency phone screen frames
+            if (path == "/ws/screen" && headers["upgrade"]?.equals("websocket", ignoreCase = true) == true) {
+                val wsKey = headers["sec-websocket-key"] ?: return
+                keepOpenForWebSocket = true
+                handleWebSocket(socket, input, output, wsKey)
+                return
+            }
+
+            // Classic MJPEG fallback endpoint
+            if (path == "/stream.mjpeg") {
+                handleMjpegStream(socket, output)
+                return
+            }
+
+            // REST API endpoints
+            when {
+                path == "/api/status" && method == "GET" -> {
+                    val json = JSONObject().apply {
+                        put("phoneName", getPhoneDisplayName())
+                        put("port", boundPort)
+                        put("mirrorActive", captureEngine.isRunning)
+                        put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
+                        put("width", captureEngine.captureWidth)
+                        put("height", captureEngine.captureHeight)
+                        put("fps", captureEngine.currentFps)
+                        put("clientCount", wsClients.size)
+                        put("config", settings.config.toJson())
+                        put("addresses", NetworkUtils.toJsonArray(NetworkUtils.discoverLanAddresses()))
+                    }
+                    sendJson(output, 200, json.toString())
+                }
+
+                path == "/api/carlink/apps" && method == "GET" -> {
+                    sendJson(output, 200, CarLinkLauncher.scanAppsJson(appContext).toString())
+                }
+
+                path == "/api/carlink/launch" && method == "POST" -> {
+                    val body = readBody(input, headers)
+                    val obj = JSONObject(body)
+                    val pkg = obj.optString("packageName", "").trim()
+                    val (ok, msg) = if (pkg.isNotEmpty()) {
+                        CarLinkLauncher.launchApp(appContext, pkg)
+                    } else {
+                        Pair(false, "缺少 packageName 参数")
+                    }
+                    sendJson(output, 200, JSONObject().put("ok", ok).put("message", msg).toString())
+                }
+
+                path == "/api/config" && method == "POST" -> {
+                    val body = readBody(input, headers)
+                    val obj = JSONObject(body)
+                    val cur = settings.config
+                    val updated = CastConfig(
+                        maxSide = obj.optInt("maxSide", cur.maxSide),
+                        fps = obj.optInt("fps", cur.fps),
+                        quality = obj.optInt("quality", cur.quality)
+                    )
+                    settings.config = updated
+                    captureEngine.updateConfig(updated)
+                    onConfigChangedFromWeb(updated)
+                    broadcastMeta()
+                    sendJson(output, 200, JSONObject().put("ok", true).put("config", updated.toJson()).toString())
+                }
+
+                path == "/api/media/list" && method == "GET" -> {
+                    sendJson(output, 200, mediaRepository.listMediaJson().toString())
+                }
+
+                path == "/api/wallpapers" && method == "GET" -> {
+                    sendJson(output, 200, mediaRepository.listWallpapersJson().toString())
+                }
+
+                path.startsWith("/api/media/thumb/") && method == "GET" -> {
+                    val id = URLDecoder.decode(path.removePrefix("/api/media/thumb/"), "UTF-8")
+                    val bytes = mediaRepository.getThumbnailJpeg(id)
+                    if (bytes != null) {
+                        sendSimpleResponse(output, 200, "OK", "image/jpeg", bytes, cacheSeconds = 300)
+                    } else {
+                        sendSimpleResponse(output, 404, "Not Found", "text/plain", ByteArray(0))
+                    }
+                }
+
+                path.startsWith("/api/media/stream/") && (method == "GET" || method == "HEAD") -> {
+                    val id = URLDecoder.decode(path.removePrefix("/api/media/stream/"), "UTF-8")
+                    handleMediaStream(socket, output, id, headers["range"], headOnly = (method == "HEAD"))
+                }
+
+                path == "/api/playlist" && method == "GET" -> {
+                    sendJson(output, 200, settings.getPlaylistJson())
+                }
+
+                path == "/api/playlist" && method == "POST" -> {
+                    val body = readBody(input, headers)
+                    settings.savePlaylistJson(body)
+                    broadcastJson(JSONObject().put("type", "playlist_updated"))
+                    sendJson(output, 200, """{"ok":true}""")
+                }
+
+                method == "GET" -> {
+                    serveWebAsset(output, path)
+                }
+
+                else -> {
+                    sendSimpleResponse(output, 404, "Not Found", "text/plain", "Not Found".toByteArray())
+                }
+            }
+        } catch (_: Exception) {
+            // Client closed connection or bad request
+        } finally {
+            if (!keepOpenForWebSocket) {
+                try { socket.close() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    // ==================== Static Web Asset Serving ====================
+    private fun serveWebAsset(output: OutputStream, rawPath: String) {
+        val cleanPath = when {
+            rawPath == "/" || rawPath.isEmpty() -> "index.html"
+            else -> rawPath.trimStart('/')
+        }
+        if (cleanPath.contains("..")) {
+            sendSimpleResponse(output, 403, "Forbidden", "text/plain", ByteArray(0))
+            return
+        }
+        val assetPath = "web/$cleanPath"
+        val bytes = try {
+            appContext.assets.open(assetPath).use { it.readBytes() }
+        } catch (_: IOException) {
+            null
+        }
+        if (bytes == null) {
+            sendSimpleResponse(output, 404, "Not Found", "text/plain; charset=utf-8", "404 Not Found".toByteArray())
+            return
+        }
+        val mime = when {
+            cleanPath.endsWith(".html") -> "text/html; charset=utf-8"
+            cleanPath.endsWith(".css") -> "text/css; charset=utf-8"
+            cleanPath.endsWith(".js") -> "application/javascript; charset=utf-8"
+            cleanPath.endsWith(".svg") -> "image/svg+xml"
+            cleanPath.endsWith(".png") -> "image/png"
+            cleanPath.endsWith(".json") -> "application/json; charset=utf-8"
+            else -> "application/octet-stream"
+        }
+        val cache = if (cleanPath.startsWith("vendor/")) 86400 else 0
+        sendSimpleResponse(output, 200, "OK", mime, bytes, cacheSeconds = cache)
+    }
+
+    // ==================== HTTP 206 Partial Content Video Streaming ====================
+    private fun handleMediaStream(
+        socket: Socket,
+        output: OutputStream,
+        id: String,
+        rangeHeader: String?,
+        headOnly: Boolean
+    ) {
+        val item = mediaRepository.findById(id)
+        if (item == null) {
+            sendSimpleResponse(output, 404, "Not Found", "text/plain", "Media not found".toByteArray())
+            return
+        }
+
+        val pfd = try {
+            appContext.contentResolver.openFileDescriptor(item.uri, "r")
+        } catch (_: Exception) {
+            null
+        }
+        if (pfd == null) {
+            sendSimpleResponse(output, 404, "Not Found", "text/plain", "Cannot open media".toByteArray())
+            return
+        }
+
+        pfd.use { fd ->
+            socket.soTimeout = 0
+            val totalLength = if (fd.statSize > 0) fd.statSize else item.size
+            if (totalLength <= 0) {
+                sendSimpleResponse(output, 500, "Internal Error", "text/plain", ByteArray(0))
+                return
+            }
+
+            var start = 0L
+            var end = totalLength - 1
+            var isPartial = false
+
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                isPartial = true
+                val spec = rangeHeader.removePrefix("bytes=").substringBefore(',').trim()
+                val dash = spec.indexOf('-')
+                if (dash >= 0) {
+                    val startPart = spec.substring(0, dash).trim()
+                    val endPart = spec.substring(dash + 1).trim()
+                    if (startPart.isEmpty() && endPart.isNotEmpty()) {
+                        val suffix = endPart.toLongOrNull() ?: 0L
+                        start = (totalLength - suffix).coerceAtLeast(0L)
+                    } else {
+                        start = startPart.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                        if (endPart.isNotEmpty()) {
+                            end = endPart.toLongOrNull()?.coerceAtMost(totalLength - 1) ?: (totalLength - 1)
+                        }
+                    }
+                }
+            }
+
+            if (start > end || start >= totalLength) {
+                val headers = buildString {
+                    append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+                    append("Content-Range: bytes */$totalLength\r\n")
+                    append("Access-Control-Allow-Origin: *\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                output.write(headers.toByteArray(StandardCharsets.US_ASCII))
+                output.flush()
+                return
+            }
+
+            val contentLength = end - start + 1
+            val statusLine = if (isPartial) "HTTP/1.1 206 Partial Content" else "HTTP/1.1 200 OK"
+            val headerStr = buildString {
+                append("$statusLine\r\n")
+                append("Content-Type: ${item.mimeType}\r\n")
+                append("Accept-Ranges: bytes\r\n")
+                append("Content-Length: $contentLength\r\n")
+                if (isPartial) {
+                    append("Content-Range: bytes $start-$end/$totalLength\r\n")
+                }
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(headerStr.toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
+
+            if (headOnly) return
+
+            FileInputStream(fd.fileDescriptor).use { fis ->
+                fis.channel.position(start)
+                val buf = ByteArray(65536)
+                var remaining = contentLength
+                while (remaining > 0 && running.get()) {
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val n = fis.read(buf, 0, toRead)
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                    remaining -= n
+                }
+                output.flush()
+            }
+        }
+    }
+
+    // ==================== MJPEG Fallback Stream ====================
+    private fun handleMjpegStream(socket: Socket, output: OutputStream) {
+        socket.soTimeout = 0
+        socket.sendBufferSize = 262144
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: multipart/x-mixed-replace; boundary=carliveframe\r\n")
+            append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
+            append("Pragma: no-cache\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(header.toByteArray(StandardCharsets.US_ASCII))
+        output.flush()
+
+        var lastSentId = -1L
+        while (running.get() && !socket.isClosed) {
+            val frame = waitForNextFrame(lastSentId, 1500L)
+            if (frame == null) continue
+            lastSentId = frame.id
+            val partHeader = "--carliveframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.jpeg.size}\r\n\r\n"
+            output.write(partHeader.toByteArray(StandardCharsets.US_ASCII))
+            output.write(frame.jpeg)
+            output.write("\r\n".toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
+        }
+    }
+
+    // ==================== RFC 6455 WebSocket Live Screen Stream ====================
+    private fun handleWebSocket(
+        socket: Socket,
+        input: BufferedInputStream,
+        output: OutputStream,
+        wsKey: String
+    ) {
+        socket.soTimeout = 0
+        socket.sendBufferSize = 262144
+
+        val acceptRaw = MessageDigest.getInstance("SHA-1")
+            .digest((wsKey + WS_GUID).toByteArray(StandardCharsets.US_ASCII))
+        val acceptKey = Base64.encodeToString(acceptRaw, Base64.NO_WRAP)
+
+        val handshake = buildString {
+            append("HTTP/1.1 101 Switching Protocols\r\n")
+            append("Upgrade: websocket\r\n")
+            append("Connection: Upgrade\r\n")
+            append("Sec-WebSocket-Accept: $acceptKey\r\n\r\n")
+        }
+        output.write(handshake.toByteArray(StandardCharsets.US_ASCII))
+        output.flush()
+
+        val client = WsClient(socket, output)
+        wsClients.add(client)
+        onClientCountChanged(wsClients.size)
+
+        // Send initial device metadata immediately
+        client.sendText(JSONObject().apply {
+            put("type", "meta")
+            put("phoneName", getPhoneDisplayName())
+            put("mirrorActive", captureEngine.isRunning)
+            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
+            put("width", captureEngine.captureWidth)
+            put("height", captureEngine.captureHeight)
+            put("clients", wsClients.size)
+            put("config", settings.config.toJson())
+        }.toString())
+
+        // Dedicated frame writer task so we drop stale frames smoothly without blocking reader
+        val writerFuture = clientExecutor?.submit {
+            var lastSentId = -1L
+            while (running.get() && client.isOpen) {
+                val frame = waitForNextFrame(lastSentId, 1500L)
+                if (frame == null) continue
+                lastSentId = frame.id
+                if (!client.sendBinary(frame.jpeg)) {
+                    break
+                }
+            }
+            client.closeQuietly()
+        }
+
+        // Reader loop handles incoming client pings, acks, and clean close frames
+        try {
+            val dis = DataInputStream(input)
+            while (running.get() && client.isOpen) {
+                val b0 = dis.readUnsignedByte()
+                val b1 = dis.readUnsignedByte()
+                val opcode = b0 and 0x0F
+                val masked = (b1 and 0x80) != 0
+                var len = (b1 and 0x7F).toLong()
+                if (len == 126L) {
+                    len = dis.readUnsignedShort().toLong()
+                } else if (len == 127L) {
+                    len = dis.readLong()
+                }
+                if (len < 0 || len > 1_048_576L) break
+
+                val maskKey = if (masked) ByteArray(4).also { dis.readFully(it) } else null
+                val payload = ByteArray(len.toInt())
+                dis.readFully(payload)
+                if (maskKey != null) {
+                    for (i in payload.indices) {
+                        payload[i] = (payload[i].toInt() xor maskKey[i % 4].toInt()).toByte()
+                    }
+                }
+
+                when (opcode) {
+                    0x01 -> handleWsTextMessage(client, String(payload, StandardCharsets.UTF_8))
+                    0x08 -> break // Close frame
+                    0x09 -> client.sendPong(payload)
+                }
+            }
+        } catch (_: Exception) {
+            // Disconnected
+        } finally {
+            client.closeQuietly()
+            writerFuture?.cancel(true)
+            wsClients.remove(client)
+            onClientCountChanged(wsClients.size)
+        }
+    }
+
+    private fun handleWsTextMessage(client: WsClient, raw: String) {
+        try {
+            val obj = JSONObject(raw)
+            when (obj.optString("type")) {
+                "ping" -> {
+                    val pong = JSONObject()
+                        .put("type", "pong")
+                        .put("ts", obj.optLong("ts", 0L))
+                    client.sendText(pong.toString())
+                }
+
+                "viewport_size" -> {
+                    val vw = obj.optInt("width", 0)
+                    val vh = obj.optInt("height", 0)
+                    if (vw >= 200 && vh >= 200) {
+                        captureEngine.updateViewportHint(vw, vh)
+                    }
+                }
+
+                "touch_tap" -> {
+                    val svc = CarTouchAccessibilityService.instance
+                    if (svc != null) {
+                        val x = obj.optDouble("x", -1.0).toFloat()
+                        val y = obj.optDouble("y", -1.0).toFloat()
+                        val dur = obj.optLong("duration", 55L)
+                        if (x in 0f..1f && y in 0f..1f) {
+                            svc.performTap(x, y, dur)
+                        }
+                    } else {
+                        client.sendText(
+                            JSONObject()
+                                .put("type", "touch_notice")
+                                .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
+                                .toString()
+                        )
+                    }
+                }
+
+                "touch_swipe" -> {
+                    val svc = CarTouchAccessibilityService.instance
+                    if (svc != null) {
+                        val ptsArr = obj.optJSONArray("points")
+                        if (ptsArr != null && ptsArr.length() >= 2) {
+                            val pts = mutableListOf<Pair<Float, Float>>()
+                            for (i in 0 until ptsArr.length()) {
+                                val p = ptsArr.optJSONObject(i) ?: continue
+                                val px = p.optDouble("x", -1.0).toFloat()
+                                val py = p.optDouble("y", -1.0).toFloat()
+                                if (px in 0f..1f && py in 0f..1f) {
+                                    pts.add(Pair(px, py))
+                                }
+                            }
+                            if (pts.size >= 2) {
+                                svc.performSwipe(pts, obj.optLong("duration", 220L))
+                            }
+                        }
+                    } else {
+                        client.sendText(
+                            JSONObject()
+                                .put("type", "touch_notice")
+                                .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
+                                .toString()
+                        )
+                    }
+                }
+
+                "nav_key" -> {
+                    val svc = CarTouchAccessibilityService.instance
+                    val key = obj.optString("key", "")
+                    if (svc != null && key.isNotEmpty()) {
+                        svc.performNavKey(key)
+                    } else if (svc == null) {
+                        client.sendText(
+                            JSONObject()
+                                .put("type", "touch_notice")
+                                .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
+                                .toString()
+                        )
+                    }
+                }
+
+                "launch_app" -> {
+                    val pkg = obj.optString("packageName", "").trim()
+                    if (pkg.isNotEmpty()) {
+                        val (ok, msg) = CarLinkLauncher.launchApp(appContext, pkg)
+                        client.sendText(
+                            JSONObject()
+                                .put("type", "launch_result")
+                                .put("ok", ok)
+                                .put("message", msg)
+                                .toString()
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun waitForNextFrame(lastSentId: Long, timeoutMs: Long): FramePacket? {
+        val current = captureEngine.latestFrame.get()
+        if (current != null && current.id != lastSentId) return current
+        synchronized(captureEngine.frameSignal) {
+            val afterLock = captureEngine.latestFrame.get()
+            if (afterLock != null && afterLock.id != lastSentId) return afterLock
+            try {
+                captureEngine.frameSignal.wait(timeoutMs)
+            } catch (_: InterruptedException) {
+                return null
+            }
+        }
+        val next = captureEngine.latestFrame.get()
+        return if (next != null && next.id != lastSentId) next else null
+    }
+
+    // ==================== HTTP Helper Methods ====================
+    private fun readAsciiLine(input: BufferedInputStream): String? {
+        val buf = ByteArrayOutputStream(128)
+        var prev = -1
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (buf.size() == 0) null else buf.toString("UTF-8")
+            }
+            if (b == '\n'.code) {
+                val arr = buf.toByteArray()
+                val end = if (prev == '\r'.code && arr.isNotEmpty()) arr.size - 1 else arr.size
+                return String(arr, 0, end, StandardCharsets.UTF_8)
+            }
+            buf.write(b)
+            prev = b
+        }
+    }
+
+    private fun readBody(input: BufferedInputStream, headers: Map<String, String>): String {
+        val len = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 2_000_000) ?: 0
+        if (len <= 0) return ""
+        val bytes = ByteArray(len)
+        var offset = 0
+        while (offset < len) {
+            val n = input.read(bytes, offset, len - offset)
+            if (n <= 0) break
+            offset += n
+        }
+        return String(bytes, 0, offset, StandardCharsets.UTF_8)
+    }
+
+    private fun sendJson(output: OutputStream, statusCode: Int, json: String) {
+        val reason = if (statusCode == 200) "OK" else "Error"
+        sendSimpleResponse(
+            output,
+            statusCode,
+            reason,
+            "application/json; charset=utf-8",
+            json.toByteArray(StandardCharsets.UTF_8)
+        )
+    }
+
+    private fun sendSimpleResponse(
+        output: OutputStream,
+        code: Int,
+        reason: String,
+        contentType: String,
+        body: ByteArray,
+        cacheSeconds: Int = 0
+    ) {
+        val cacheHeader = if (cacheSeconds > 0) "public, max-age=$cacheSeconds" else "no-store"
+        val headers = buildString {
+            append("HTTP/1.1 $code $reason\r\n")
+            append("Content-Type: $contentType\r\n")
+            append("Content-Length: ${body.size}\r\n")
+            append("Cache-Control: $cacheHeader\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, Range\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(headers.toByteArray(StandardCharsets.US_ASCII))
+        if (body.isNotEmpty()) {
+            output.write(body)
+        }
+        output.flush()
+    }
+
+    private class WsClient(
+        private val socket: Socket,
+        private val output: OutputStream
+    ) {
+        private val writeLock = Any()
+        private val open = AtomicBoolean(true)
+
+        val isOpen: Boolean
+            get() = open.get() && !socket.isClosed
+
+        fun sendText(text: String): Boolean = sendFrame(0x01, text.toByteArray(StandardCharsets.UTF_8))
+        fun sendBinary(data: ByteArray): Boolean = sendFrame(0x02, data)
+        fun sendPong(data: ByteArray): Boolean = sendFrame(0x0A, data)
+
+        private fun sendFrame(opcode: Int, payload: ByteArray): Boolean {
+            if (!isOpen) return false
+            synchronized(writeLock) {
+                if (!isOpen) return false
+                return try {
+                    val len = payload.size
+                    output.write(0x80 or (opcode and 0x0F))
+                    when {
+                        len < 126 -> output.write(len)
+                        len <= 65535 -> {
+                            output.write(126)
+                            output.write((len ushr 8) and 0xFF)
+                            output.write(len and 0xFF)
+                        }
+                        else -> {
+                            output.write(127)
+                            val longLen = len.toLong()
+                            for (shift in 56 downTo 0 step 8) {
+                                output.write(((longLen ushr shift) and 0xFFL).toInt())
+                            }
+                        }
+                    }
+                    output.write(payload)
+                    output.flush()
+                    true
+                } catch (_: IOException) {
+                    closeQuietly()
+                    false
+                }
+            }
+        }
+
+        fun closeQuietly() {
+            if (open.compareAndSet(true, false)) {
+                try { socket.close() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    companion object {
+        private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    }
+}
