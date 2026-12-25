@@ -61,8 +61,9 @@ object CastRuntime {
                         put("type", "dlna_play")
                         put("sessionId", sessionId)
                         put("title", title)
-                        put("url", "/api/dlna/media?sid=$sessionId")
                         put("directUrl", rawUri)
+                        put("relayUrl", "/api/dlna/media?sid=$sessionId")
+                        put("url", rawUri)
                         put("isHls", isHls)
                     })
                 }

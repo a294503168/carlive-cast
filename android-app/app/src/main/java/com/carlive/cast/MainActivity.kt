@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
-import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -75,9 +74,9 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK && result.data != null) {
                 CastForegroundService.startCasting(this, result.resultCode, result.data!!)
-                Toast.makeText(this, "已开始局域网投屏，车机浏览器将自动显示画面", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已开始屏幕镜像，车机浏览器将自动显示画面", Toast.LENGTH_SHORT).show()
             } else {
-                Toast.makeText(this, "已取消屏幕录制授权", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已取消屏幕镜像授权", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -256,7 +255,7 @@ class MainActivity : AppCompatActivity() {
         btnToggleCast.setOnClickListener {
             if (CastRuntime.captureEngine.isRunning) {
                 CastForegroundService.stopCasting(this)
-                Toast.makeText(this, "已停止镜像投屏（车机保留壁纸，后台播放与 TV 投屏不受影响）", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已停止屏幕镜像（车机保留壁纸/视频直推，不中断播放）", Toast.LENGTH_SHORT).show()
             } else {
                 requestScreenCaptureConsent()
             }
@@ -267,7 +266,7 @@ class MainActivity : AppCompatActivity() {
             CastRuntime.setDlnaEnabled(next)
             Toast.makeText(
                 this,
-                if (next) "已开启视频软件 TV 投屏接收（DLNA）" else "已关闭视频软件 TV 投屏接收",
+                if (next) "已开启视频直推接收（DLNA）" else "已关闭视频直推接收",
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -384,14 +383,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun showDlnaGuideDialog() {
         AlertDialog.Builder(this)
-            .setTitle("视频软件「TV 投屏」使用说明（免后台冻屏）")
+            .setTitle("视频直推 (DLNA) 与 屏幕镜像 区别说明")
             .setMessage(
-                "本软件内置标准 DLNA (UPnP MediaRenderer) 投屏接收器，无需 Root 或额外插件：\n\n" +
-                    "1. 先在车机浏览器打开上方局域网地址\n" +
-                    "2. 在手机（或同局域网其他手机）打开 B站、腾讯视频、爱奇艺、优酷、芒果TV、抖音、网盘等 App 播放视频\n" +
-                    "3. 点击播放器右上角「TV 投屏」图标，选择「${CastRuntime.settings.dlnaDeviceName}」\n" +
-                    "4. 车机播放器将直接接收并高清播放该视频，此时手机可以切回桌面、开导航或锁屏，画面和声音都不会中断！\n\n" +
-                    "提示：手机端可直接在视频 App 内拖拽进度、暂停/继续或调音量，与车机同步。"
+                "• 屏幕镜像：把手机当前屏幕（或小米单应用窗口）实时镜像到车机浏览器，适合导航/微信/车联。\n" +
+                    "• 视频直推 (DLNA)：把视频软件的在线视频流直推给车机播放器独立播放，更省电、更高清。\n\n" +
+                    "视频直推使用步骤（本机或车内其他手机均可）：\n" +
+                    "1. 车机浏览器打开上方局域网地址\n" +
+                    "2. 本机或同 Wi-Fi/热点的其他手机打开 B站/腾讯/爱奇艺/优酷/芒果TV/抖音\n" +
+                    "3. 点击播放器右上角 TV 图标，选择「${CastRuntime.settings.dlnaDeviceName}」\n" +
+                    "4. 车机优先直连片源播放：手机切后台、锁屏甚至断联，车机视频依然继续播放！\n" +
+                    "5. 手机断联后，车机端也可一键切换连接其他手机继续镜像或直推。"
             )
             .setPositiveButton("我知道了", null)
             .show()
@@ -434,13 +435,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestScreenCaptureConsent() {
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            // Explicitly default to full-screen capture on Android 14/15 so switching apps does not freeze single-app capture
-            mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-        } else {
-            mpm.createScreenCaptureIntent()
-        }
-        screenCaptureLauncher.launch(intent)
+        // Preserve native system choice (including Xiaomi single-app mirroring & full-screen mirroring)
+        screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
     }
 
     private fun renderSnapshot(snap: RuntimeSnapshot) {
@@ -448,47 +444,47 @@ class MainActivity : AppCompatActivity() {
         tvConnectionPill.text = "$serverStatus · ${snap.clientCount} 台车机"
 
         if (snap.mirrorActive) {
-            tvCastStateTitle.text = "正在投屏 · ${snap.captureWidth}×${snap.captureHeight}"
-            tvCastStateSub.text = "上限 ${snap.config.fps}Hz · 画质 ${snap.config.quality}%（全屏防冻结）"
-            btnToggleCast.text = "停止手机投屏"
+            tvCastStateTitle.text = "屏幕镜像中 · ${snap.captureWidth}×${snap.captureHeight}"
+            tvCastStateSub.text = "上限 ${snap.config.fps}Hz · 画质 ${snap.config.quality}%（支持单应用/整屏）"
+            btnToggleCast.text = "停止屏幕镜像"
             btnToggleCast.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_coral))
             btnToggleCast.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
         } else {
-            tvCastStateTitle.text = "局域网投屏待开启"
-            tvCastStateSub.text = "端口 ${snap.port} 已常驻（支持视频 App 直接 TV 投屏）"
-            btnToggleCast.text = "开始手机投屏"
+            tvCastStateTitle.text = "屏幕镜像待开启"
+            tvCastStateSub.text = "端口 ${snap.port} 已常驻（支持单应用镜像与视频直推）"
+            btnToggleCast.text = "开始屏幕镜像"
             btnToggleCast.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.accent_mint))
             btnToggleCast.setTextColor(ContextCompat.getColor(this, R.color.accent_dark_text))
         }
 
-        // DLNA TV-Cast Status Strip
+        // DLNA Video Push Status Strip
         val green = ContextCompat.getColor(this, R.color.status_green)
         val coral = ContextCompat.getColor(this, R.color.status_coral)
         val mint = ContextCompat.getColor(this, R.color.accent_mint)
         val secondary = ContextCompat.getColor(this, R.color.text_secondary)
 
         if (snap.dlna.running) {
-            btnToggleDlna.text = "TV投屏:开"
+            btnToggleDlna.text = "视频直推:开"
             btnToggleDlna.setTextColor(green)
             if (snap.dlna.transportState == "PLAYING" && snap.dlna.currentTitle.isNotBlank()) {
-                tvDlnaTitle.text = "TV投屏播放中：${snap.dlna.currentTitle}"
+                tvDlnaTitle.text = "视频直推中：${snap.dlna.currentTitle}"
                 tvDlnaTitle.setTextColor(green)
-                tvDlnaSub.text = "手机切后台或息屏，车机浏览器仍持续高清播放"
+                tvDlnaSub.text = "车机优先直连片源：切后台/息屏/断联均可继续播"
             } else if (snap.dlna.transportState == "PAUSED_PLAYBACK" && snap.dlna.currentTitle.isNotBlank()) {
-                tvDlnaTitle.text = "TV投屏已暂停：${snap.dlna.currentTitle}"
+                tvDlnaTitle.text = "视频直推已暂停：${snap.dlna.currentTitle}"
                 tvDlnaTitle.setTextColor(mint)
-                tvDlnaSub.text = "可在手机视频 App 或车机浏览器继续播放"
+                tvDlnaSub.text = "可在手机视频 App 或车机浏览器恢复播放"
             } else {
-                tvDlnaTitle.text = "视频 App「TV 投屏」接收已就绪 (DLNA)"
+                tvDlnaTitle.text = "视频直推接收已就绪 (DLNA)"
                 tvDlnaTitle.setTextColor(mint)
-                tvDlnaSub.text = "在 B站/腾讯/爱奇艺/优酷/抖音点 TV 投屏选「${snap.dlna.deviceName}」"
+                tvDlnaSub.text = "在视频App点TV图标选「${snap.dlna.deviceName}」（支持多手机）"
             }
         } else {
-            btnToggleDlna.text = "TV投屏:关"
+            btnToggleDlna.text = "视频直推:关"
             btnToggleDlna.setTextColor(coral)
-            tvDlnaTitle.text = "视频 App「TV 投屏」接收已关闭"
+            tvDlnaTitle.text = "视频直推接收已关闭"
             tvDlnaTitle.setTextColor(secondary)
-            tvDlnaSub.text = "点击右侧开启后，可在 B站 等视频软件中直接投屏到车机"
+            tvDlnaSub.text = "点击右侧开启后，任意同网手机均可直推视频到车机"
         }
 
         if (snap.touchControlEnabled) {
@@ -536,14 +532,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun showOpenSourceDialog() {
         AlertDialog.Builder(this)
-            .setTitle("极屏投屏 Live v2.1.0 · 开源声明")
+            .setTitle("极屏投屏 Live v2.2.0 · 开源声明")
             .setMessage(
                 "本软件为免费开源项目，遵循 MIT License 开源协议。\n" +
                     "GitHub 仓库：https://github.com/a294503168/carlive-cast\n\n" +
                     "项目特性：\n" +
                     "• 完全本地局域网运行，零云端服务器、零隐私上传\n" +
-                    "• 内置标准 DLNA/UPnP TV 投屏接收器（支持视频 App 后台/息屏投屏）\n" +
-                    "• 原创模块化座舱与自由拖拽双栏投屏界面\n\n" +
+                    "• 清晰区分「屏幕镜像」与「视频直推 (DLNA)」，支持多手机接力与断联续播\n" +
+                    "• 保留系统单应用/整屏镜像选择、原创模块化座舱与自由浮窗缩放\n\n" +
                     "第三方开源组件致谢：\n" +
                     "• hls.js (Apache-2.0)\n" +
                     "• ZXing Core (Apache-2.0)\n" +

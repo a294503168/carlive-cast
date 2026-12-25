@@ -213,10 +213,10 @@ class CastForegroundService : Service() {
         val port = CastRuntime.settings.port
         val dlnaSnap = CastRuntime.dlnaReceiver.getStatusSnapshot()
         val modeDesc = when {
-            CastRuntime.captureEngine.isRunning -> "实时投屏推流中"
+            CastRuntime.captureEngine.isRunning -> "屏幕镜像推流中"
             dlnaSnap.transportState == "PLAYING" && dlnaSnap.currentTitle.isNotBlank() ->
-                "TV投屏播放中：${dlnaSnap.currentTitle}"
-            dlnaSnap.running -> "后台常驻中（支持视频App TV投屏）"
+                "视频直推中：${dlnaSnap.currentTitle}"
+            dlnaSnap.running -> "后台常驻中（屏幕镜像 + 视频直推就绪）"
             else -> "后台服务运行中（车机播放不断流）"
         }
 
@@ -228,7 +228,7 @@ class CastForegroundService : Service() {
             .setContentIntent(openPending)
 
         if (isCasting) {
-            builder.addAction(0, "停止投屏", stopCastPending)
+            builder.addAction(0, "停止镜像", stopCastPending)
         }
         builder.addAction(0, "退出服务", shutdownPending)
         return builder.build()

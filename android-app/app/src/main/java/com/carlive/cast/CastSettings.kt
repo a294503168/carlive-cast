@@ -34,7 +34,11 @@ class CastSettings(context: Context) {
         }
 
     var dlnaDeviceName: String
-        get() = prefs.getString(KEY_DLNA_NAME, DEFAULT_DLNA_NAME)?.takeIf { it.isNotBlank() } ?: DEFAULT_DLNA_NAME
+        get() {
+            val saved = prefs.getString(KEY_DLNA_NAME, null)
+            if (saved.isNullOrBlank() || saved == LEGACY_DLNA_NAME) return DEFAULT_DLNA_NAME
+            return saved
+        }
         set(value) {
             val clean = value.trim().ifBlank { DEFAULT_DLNA_NAME }
             prefs.edit().putString(KEY_DLNA_NAME, clean).apply()
@@ -180,6 +184,7 @@ class CastSettings(context: Context) {
         private const val KEY_DLNA_ENABLED = "dlna_enabled"
         private const val KEY_DLNA_NAME = "dlna_device_name"
         private const val KEY_DLNA_UUID = "dlna_device_uuid"
-        private const val DEFAULT_DLNA_NAME = "极屏投屏 Live (车载)"
+        private const val LEGACY_DLNA_NAME = "极屏投屏 Live (车载)"
+        private const val DEFAULT_DLNA_NAME = "极屏影音 · 车载 (DLNA)"
     }
 }

@@ -218,7 +218,8 @@ class LocalCastServer(
                         output.flush()
                     }
                     val body = readBody(input, headers)
-                    val soapResp = dlnaReceiver.handleSoapAction(service, headers["soapaction"], body)
+                    val remoteIp = socket.inetAddress?.hostAddress
+                    val soapResp = dlnaReceiver.handleSoapAction(service, headers["soapaction"], body, remoteIp)
                     sendSoapXmlResponse(output, soapResp.toByteArray(StandardCharsets.UTF_8))
                     return
                 }
@@ -475,6 +476,7 @@ class LocalCastServer(
                     append("Content-Range: bytes $start-$end/$totalLength\r\n")
                 }
                 append("Access-Control-Allow-Origin: *\r\n")
+                append("Access-Control-Allow-Private-Network: true\r\n")
                 append("Connection: close\r\n\r\n")
             }
             output.write(headerStr.toByteArray(StandardCharsets.US_ASCII))
@@ -508,6 +510,7 @@ class LocalCastServer(
             append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
             append("Pragma: no-cache\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Private-Network: true\r\n")
             append("Connection: close\r\n\r\n")
         }
         output.write(header.toByteArray(StandardCharsets.US_ASCII))
@@ -902,6 +905,7 @@ class LocalCastServer(
                 }
                 append("Accept-Ranges: $acceptRanges\r\n")
                 append("Access-Control-Allow-Origin: *\r\n")
+                append("Access-Control-Allow-Private-Network: true\r\n")
                 append("Cache-Control: no-store\r\n")
                 append("Connection: close\r\n\r\n")
             }
@@ -1063,6 +1067,7 @@ class LocalCastServer(
             append("Content-Length: ${body.size}\r\n")
             append("Cache-Control: $cacheHeader\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Private-Network: true\r\n")
             append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
             append("Access-Control-Allow-Headers: Content-Type, Range\r\n")
             append("Connection: close\r\n\r\n")

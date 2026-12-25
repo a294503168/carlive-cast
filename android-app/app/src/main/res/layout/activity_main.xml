@@ -91,7 +91,7 @@
                         android:id="@+id/tvCastStateTitle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="局域网投屏待开启"
+                        android:text="屏幕镜像待开启"
                         android:textColor="@color/text_primary"
                         android:textSize="15sp"
                         android:textStyle="bold" />
@@ -189,7 +189,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="46dp"
                 android:layout_marginTop="10dp"
-                android:text="开始手机投屏"
+                android:text="开始屏幕镜像"
                 android:textColor="@color/accent_dark_text"
                 android:textSize="15sp"
                 android:textStyle="bold"
@@ -209,7 +209,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="投屏参数与反向触控"
+                android:text="屏幕镜像参数与反向触控"
                 android:textColor="@color/text_primary"
                 android:textSize="14.5sp"
                 android:textStyle="bold" />
@@ -404,7 +404,7 @@
                         android:layout_height="wrap_content"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="视频 App「TV 投屏」接收已就绪 (DLNA)"
+                        android:text="视频直推接收已就绪 (DLNA)"
                         android:textColor="@color/accent_mint"
                         android:textSize="12.5sp"
                         android:textStyle="bold" />
@@ -416,7 +416,7 @@
                         android:layout_marginTop="2dp"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="在 B站/腾讯/爱奇艺/优酷/抖音点 TV 投屏选「极屏投屏 Live」，切后台/息屏不断播"
+                        android:text="本机或其他手机在视频App点TV图标选「极屏影音」，断联也能继续播"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
                 </LinearLayout>
@@ -431,7 +431,7 @@
                     android:insetBottom="0dp"
                     android:minWidth="0dp"
                     android:paddingHorizontal="10dp"
-                    android:text="TV投屏:开"
+                    android:text="视频直推:开"
                     android:textColor="@color/status_green"
                     android:textSize="11sp"
                     app:cornerRadius="16dp"

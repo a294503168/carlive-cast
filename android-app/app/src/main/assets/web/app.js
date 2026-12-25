@@ -23,6 +23,8 @@
     volume: 'carlive_volume',
     autoWallpaperOnStop: 'carlive_auto_wp_on_stop',
     disconnectMode: 'carlive_disconnect_mode_v2',
+    dlnaKeepOnStop: 'carlive_dlna_keep_on_stop',
+    knownPhones: 'carlive_known_phones_v1',
   };
 
   // ==================== IndexedDB Offline Wallpaper Vault ====================
@@ -116,6 +118,7 @@
   const el = {
     topDock: $('topDock'),
     dockRevealHandle: $('dockRevealHandle'),
+    btnSwitchPhone: $('btnSwitchPhone'),
     btnTheme: $('btnTheme'),
     themeIcon: $('themeIcon'),
     themeLabel: $('themeLabel'),
@@ -128,6 +131,7 @@
     railClock: $('railClock'),
     railStatusDot: $('railStatusDot'),
     railStatusLabel: $('railStatusLabel'),
+    btnRailPhone: $('btnRailPhone'),
     btnRailTheme: $('btnRailTheme'),
     railThemeIcon: $('railThemeIcon'),
     btnRailSettings: $('btnRailSettings'),
@@ -177,6 +181,7 @@
     mirrorStatusText: $('mirrorStatusText'),
     mirrorMetrics: $('mirrorMetrics'),
     btnReconnectMirror: $('btnReconnectMirror'),
+    btnStandbySwitchPhone: $('btnStandbySwitchPhone'),
     btnPureWallpaperMode: $('btnPureWallpaperMode'),
     btnMinimizeStandby: $('btnMinimizeStandby'),
     btnHideStandby: $('btnHideStandby'),
@@ -185,6 +190,7 @@
     miniDisconnectDot: $('miniDisconnectDot'),
     miniDisconnectText: $('miniDisconnectText'),
     btnMiniRestoreSplit: $('btnMiniRestoreSplit'),
+    btnMiniSwitchPhone: $('btnMiniSwitchPhone'),
     btnMiniReconnect: $('btnMiniReconnect'),
     btnMiniDismiss: $('btnMiniDismiss'),
     btnMirrorFit: $('btnMirrorFit'),
@@ -257,6 +263,7 @@
 
     settingsModal: $('settingsModal'),
     btnCloseSettings: $('btnCloseSettings'),
+    btnOpenPhoneSwitchFromSettings: $('btnOpenPhoneSwitchFromSettings'),
     lanAddressesBox: $('lanAddressesBox'),
     selResolution: $('selResolution'),
     selFps: $('selFps'),
@@ -264,7 +271,16 @@
     selTransport: $('selTransport'),
     selWidthPreset: $('selWidthPreset'),
     selAutoWallpaper: $('selAutoWallpaper'),
+    selDlnaKeepOnStop: $('selDlnaKeepOnStop'),
     selDisconnectMode: $('selDisconnectMode'),
+
+    phoneSwitchModal: $('phoneSwitchModal'),
+    btnClosePhoneSwitch: $('btnClosePhoneSwitch'),
+    phoneHostForm: $('phoneHostForm'),
+    inputPhoneHost: $('inputPhoneHost'),
+    btnScanLanPhones: $('btnScanLanPhones'),
+    lanScanStatus: $('lanScanStatus'),
+    knownPhonesList: $('knownPhonesList'),
 
     m3uModal: $('m3uModal'),
     btnCloseM3u: $('btnCloseM3u'),
@@ -283,6 +299,20 @@
     widthMode: localStorage.getItem(STORAGE_KEYS.widthMode) || 'auto',
     customWidthPx: parseInt(localStorage.getItem(STORAGE_KEYS.mirrorWidth) || '340', 10),
 
+    // Multi-phone active host (allows switching phones live WITHOUT reloading or stopping video!)
+    activeHost: location.host,
+    knownPhones: (() => {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.knownPhones) || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    })(),
+    reconnectFailCount: 0,
+    autoFailoverInProgress: false,
+    lanScanRunning: false,
+
     // Mirror state
     transport: localStorage.getItem(STORAGE_KEYS.transport) || 'ws',
     ws: null,
@@ -297,8 +327,12 @@
     dlnaSessionId: 0,
     dlnaAutoMuted: false,
     dlnaLastSyncAt: 0,
+    dlnaPlaybackSource: 'direct', // 'direct' | 'relay'
     dlnaHlsFallbackTried: false,
-    dlnaDirectTried: false,
+    dlnaRelayTried: false,
+    dlnaDirectMidRetryTried: false,
+    dlnaSavedTime: 0,
+    dlnaKeepOnStop: localStorage.getItem(STORAGE_KEYS.dlnaKeepOnStop) !== '0',
     touchServiceEnabled: false,
     touchInteractive: true,
     carLinkApps: [],
@@ -388,6 +422,202 @@
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  // ==================== Multi-Phone Host URL Helpers & Failover ====================
+  function normalizePhoneHost(raw) {
+    let s = String(raw || '').trim();
+    s = s.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
+    if (!s) return '';
+    if (!s.includes(':')) {
+      const defaultPort = location.port || '8080';
+      s = `${s}:${defaultPort}`;
+    }
+    return s;
+  }
+
+  function apiUrl(path) {
+    if (!path) return '';
+    if (/^https?:\/\//i.test(path) || path.startsWith('blob:')) return path;
+    const clean = path.startsWith('/') ? path : `/${path}`;
+    if (!state.activeHost || state.activeHost === location.host) {
+      return clean;
+    }
+    return `http://${state.activeHost}${clean}`;
+  }
+
+  function buildWsUrl() {
+    const proto = state.activeHost === location.host && location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const host = state.activeHost || location.host;
+    return `${proto}//${host}/ws/screen`;
+  }
+
+  function rememberPhoneHost(host, name) {
+    const norm = normalizePhoneHost(host);
+    if (!norm) return;
+    const cleanName = (name || '').trim() || norm;
+    const existingIdx = state.knownPhones.findIndex((p) => p.host === norm);
+    const entry = { host: norm, name: cleanName, lastSeen: Date.now() };
+    if (existingIdx >= 0) {
+      state.knownPhones.splice(existingIdx, 1);
+    }
+    state.knownPhones.unshift(entry);
+    state.knownPhones = state.knownPhones.slice(0, 8);
+    try {
+      localStorage.setItem(STORAGE_KEYS.knownPhones, JSON.stringify(state.knownPhones));
+    } catch (_) {}
+    renderKnownPhonesList();
+  }
+
+  async function probePhoneHost(host, timeoutMs = 1500) {
+    const norm = normalizePhoneHost(host);
+    if (!norm) return null;
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const resp = await fetch(`http://${norm}/api/status`, {
+        signal: ctrl ? ctrl.signal : undefined,
+        cache: 'no-store',
+      });
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      if (data && (data.phoneName || data.port)) {
+        return { host: norm, name: data.phoneName || norm, data };
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function switchPhoneHost(rawHost, displayName = '') {
+    const norm = normalizePhoneHost(rawHost);
+    if (!norm) {
+      showToast('请输入有效的手机局域网 IP（如 192.168.1.105:8080）');
+      return;
+    }
+    const prevHost = state.activeHost;
+    state.activeHost = norm;
+    state.reconnectFailCount = 0;
+    state.mirrorActive = false;
+    state.mirrorConnected = false;
+    rememberPhoneHost(norm, displayName || norm);
+    // Keep any currently playing direct video uninterrupted while switching phone WS/API host!
+    startMirrorStream();
+    fetchStatus();
+    loadPhoneMedia();
+    loadPhoneWallpapers();
+    loadCarLinkApps();
+    if (el.phoneSwitchModal) el.phoneSwitchModal.classList.add('hidden');
+    if (prevHost !== norm) {
+      showToast(`已切换连接手机：${displayName || norm}（播放中的视频不受影响）`, 3200);
+    } else {
+      showToast(`正在重连手机：${displayName || norm}`);
+    }
+  }
+
+  async function tryAutoFailoverToOtherPhone() {
+    if (state.autoFailoverInProgress || state.mirrorConnected) return;
+    const candidates = state.knownPhones.filter((p) => p.host && p.host !== state.activeHost);
+    if (!candidates.length) return;
+    state.autoFailoverInProgress = true;
+    try {
+      for (const cand of candidates) {
+        if (state.mirrorConnected) break;
+        const found = await probePhoneHost(cand.host, 1600);
+        if (found) {
+          switchPhoneHost(found.host, found.name);
+          showToast(`原手机已断联，已自动接入「${found.name}」继续接收镜像与视频直推`, 3600);
+          return;
+        }
+      }
+    } finally {
+      state.autoFailoverInProgress = false;
+    }
+  }
+
+  function renderKnownPhonesList() {
+    if (!el.knownPhonesList) return;
+    const list = state.knownPhones.length
+      ? state.knownPhones
+      : [{ host: state.activeHost || location.host, name: state.phoneName || '当前手机', lastSeen: Date.now() }];
+
+    el.knownPhonesList.innerHTML = list
+      .map((p) => {
+        const isActive = p.host === state.activeHost;
+        return `
+        <div class="addr-item ${isActive ? 'active-phone' : ''}">
+          <div>
+            <div class="addr-url">${escapeHtml(p.name || p.host)}${isActive ? '（当前）' : ''}</div>
+            <div class="addr-label">http://${escapeHtml(p.host)}</div>
+          </div>
+          <button class="mini-pill-btn connect-phone-btn" data-host="${escapeHtml(p.host)}" data-name="${escapeHtml(p.name || p.host)}">${isActive ? '重连' : '连接'}</button>
+        </div>`;
+      })
+      .join('');
+
+    el.knownPhonesList.querySelectorAll('.connect-phone-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        switchPhoneHost(btn.dataset.host, btn.dataset.name);
+      });
+    });
+  }
+
+  async function scanLanPhones() {
+    if (state.lanScanRunning) return;
+    const hostOnly = (state.activeHost || location.host || '').split(':')[0];
+    const port = (state.activeHost || location.host || '').split(':')[1] || '8080';
+    const match = hostOnly.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})$/);
+    if (!match) {
+      showToast('当前非标准局域网 IPv4，请直接输入目标手机 IP');
+      return;
+    }
+    const prefix = match[1];
+    state.lanScanRunning = true;
+    if (el.lanScanStatus) {
+      el.lanScanStatus.classList.remove('hidden');
+      el.lanScanStatus.textContent = `正在扫描 ${prefix}.1 ~ 254:${port} 上运行极屏投屏的手机…`;
+    }
+
+    const foundList = [];
+    try {
+      const ips = [];
+      for (let i = 1; i <= 254; i++) ips.push(`${prefix}.${i}:${port}`);
+      const batchSize = 32;
+      for (let start = 0; start < ips.length; start += batchSize) {
+        const batch = ips.slice(start, start + batchSize);
+        const results = await Promise.all(batch.map((h) => probePhoneHost(h, 650)));
+        results.forEach((r) => {
+          if (r) {
+            foundList.push(r);
+            rememberPhoneHost(r.host, r.name);
+          }
+        });
+        if (el.lanScanStatus) {
+          const pct = Math.min(100, Math.round(((start + batch.length) / ips.length) * 100));
+          el.lanScanStatus.textContent = `扫描进度 ${pct}% · 已发现 ${foundList.length} 台手机`;
+        }
+      }
+      if (el.lanScanStatus) {
+        el.lanScanStatus.textContent = foundList.length
+          ? `扫描完成：共发现 ${foundList.length} 台在线手机，点击下方即可无缝切换`
+          : `扫描完成：未发现同网段其他手机（请确认对方已打开极屏投屏 App 且在同 Wi-Fi/热点）`;
+      }
+    } finally {
+      state.lanScanRunning = false;
+    }
+  }
+
+  function openPhoneSwitchModal() {
+    renderKnownPhonesList();
+    if (el.inputPhoneHost && !el.inputPhoneHost.value.trim()) {
+      const hostOnly = (state.activeHost || location.host || '').split(':')[0];
+      const m = hostOnly.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3})\./);
+      if (m) el.inputPhoneHost.value = `${m[1]}.`;
+    }
+    if (el.phoneSwitchModal) el.phoneSwitchModal.classList.remove('hidden');
   }
 
   // ==================== Theme & Layout & Fullscreen ====================
@@ -833,7 +1063,7 @@
       state.disconnectDismissed = false;
       el.mirrorStandby.classList.add('hidden');
       el.miniDisconnectPill.classList.add('hidden');
-      updateMirrorStatus('connected', '投屏中');
+      updateMirrorStatus('connected', '镜像中');
       if (state.autoCollapsedByStop && state.layoutMode === 'player-only') {
         state.autoCollapsedByStop = false;
         setLayoutMode(state.prevLayoutBeforeStop || 'home');
@@ -922,13 +1152,12 @@
         el.mirrorStandby.classList.remove('hidden');
         updateMirrorStatus('offline', '等待投屏');
       };
-      el.mirrorMjpeg.src = `/stream.mjpeg?t=${Date.now()}`;
+      el.mirrorMjpeg.src = apiUrl(`/stream.mjpeg?t=${Date.now()}`);
       return;
     }
 
     el.standbyProtocol.textContent = 'WebSocket 低延迟';
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${location.host}/ws/screen`;
+    const wsUrl = buildWsUrl();
     updateMirrorStatus('connecting', '连接手机中…');
 
     let ws;
@@ -945,8 +1174,9 @@
 
     ws.onopen = () => {
       state.mirrorConnected = true;
-      updateMirrorStatus('connected', state.mirrorActive ? '投屏中' : '已连接·待投屏');
-      el.standbyStateLabel.textContent = '已连接手机，等待开始投屏';
+      state.reconnectFailCount = 0;
+      updateMirrorStatus('connected', state.mirrorActive ? '镜像中' : '已连接·待镜像');
+      el.standbyStateLabel.textContent = '已连接手机，等待开始屏幕镜像';
       scheduleViewportHint(true);
       pingInterval = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
@@ -971,9 +1201,16 @@
       clearInterval(pingInterval);
       state.mirrorConnected = false;
       state.mirrorActive = false;
+      state.reconnectFailCount++;
       el.mirrorMetrics.textContent = '';
-      updateMirrorStatus('offline', '离线重连中…');
-      handleMirrorStoppedOrOffline('手机连接已断开 · 离线壁纸中', true);
+      updateMirrorStatus('offline', '已断联·重连中');
+      const keepReason = state.playerMode === 'video'
+        ? '手机已断联 · 当前视频继续播放（可点换手机接入其他手机）'
+        : '手机连接已断开 · 离线壁纸中';
+      handleMirrorStoppedOrOffline(keepReason, true);
+      if (state.reconnectFailCount >= 2 && state.knownPhones.length > 1) {
+        tryAutoFailoverToOtherPhone();
+      }
       scheduleReconnect();
     };
 
@@ -1006,6 +1243,7 @@
       if (msg.phoneName) {
         state.phoneName = msg.phoneName;
         el.standbyDeviceName.textContent = msg.phoneName;
+        rememberPhoneHost(state.activeHost, msg.phoneName);
       }
       if (msg.width && msg.height) {
         state.phoneWidth = msg.width;
@@ -1015,8 +1253,11 @@
       if (msg.mirrorActive === false) {
         state.mirrorActive = false;
         el.mirrorMetrics.textContent = '';
-        updateMirrorStatus('connecting', '待手机投屏');
-        handleMirrorStoppedOrOffline('手机已停止投屏 · 保持壁纸', false);
+        updateMirrorStatus('connecting', '待屏幕镜像');
+        const reason = state.playerMode === 'video'
+          ? '屏幕镜像已停 · 视频继续播放中'
+          : '手机已停止屏幕镜像 · 保持壁纸';
+        handleMirrorStoppedOrOffline(reason, false);
       }
       if (typeof msg.touchControlEnabled === 'boolean') {
         state.touchServiceEnabled = msg.touchControlEnabled;
@@ -1029,22 +1270,28 @@
       return;
     }
 
-    if (msg.type === 'dlna_play' && msg.url) {
+    if (msg.type === 'dlna_play' && (msg.directUrl || msg.url)) {
+      const directUrl = msg.directUrl || msg.url || '';
+      const relayUrl = msg.relayUrl ? apiUrl(msg.relayUrl) : '';
       state.dlnaActive = true;
       state.dlnaSessionId = msg.sessionId || Date.now();
+      state.dlnaPlaybackSource = directUrl ? 'direct' : 'relay';
       state.dlnaHlsFallbackTried = false;
-      state.dlnaDirectTried = false;
+      state.dlnaRelayTried = !directUrl;
+      state.dlnaDirectMidRetryTried = false;
       state.dlnaAutoMuted = false;
+      state.dlnaSavedTime = 0;
       if (state.layoutMode === 'mirror-only') {
         setLayoutMode(state.mirrorActive ? 'split' : 'player-only');
       }
-      showToast(`收到视频软件 TV 投屏：${msg.title || '视频'}`);
+      showToast(`收到视频直推：${msg.title || '视频'}（直连片源·断联续播）`);
       playTrack({
         id: `dlna_${state.dlnaSessionId}`,
-        title: msg.title || '视频软件投屏',
-        url: msg.url,
-        directUrl: msg.directUrl || '',
-        sourceLabel: 'TV 投屏',
+        title: msg.title || '视频直推',
+        url: directUrl || relayUrl,
+        directUrl,
+        relayUrl,
+        sourceLabel: '视频直推',
         isHls: !!msg.isHls,
         isDlna: true,
       });
@@ -1062,8 +1309,8 @@
       applyMediaWallpaper({
         id: String(msg.id || `wp_${Date.now()}`),
         title: msg.title || '手机动态壁纸',
-        url: msg.url,
-        thumbUrl: msg.thumbUrl || '',
+        url: apiUrl(msg.url),
+        thumbUrl: msg.thumbUrl ? apiUrl(msg.thumbUrl) : '',
         mimeType: msg.mimeType || 'video/mp4',
         size: msg.size || 0,
       }, { autoCache: true });
@@ -1343,7 +1590,7 @@
 
   async function loadCarLinkApps() {
     try {
-      const resp = await fetch('/api/carlink/apps');
+      const resp = await fetch(apiUrl('/api/carlink/apps'));
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const list = await resp.json();
       state.carLinkApps = Array.isArray(list) ? list : [];
@@ -1423,7 +1670,7 @@
       return;
     }
     try {
-      const resp = await fetch('/api/carlink/launch', {
+      const resp = await fetch(apiUrl('/api/carlink/launch'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ packageName }),
@@ -1438,12 +1685,13 @@
   // ==================== Server REST API ====================
   async function fetchStatus() {
     try {
-      const resp = await fetch('/api/status');
+      const resp = await fetch(apiUrl('/api/status'));
       if (!resp.ok) return;
       const data = await resp.json();
       if (data.phoneName) {
         state.phoneName = data.phoneName;
         el.standbyDeviceName.textContent = data.phoneName;
+        rememberPhoneHost(state.activeHost, data.phoneName);
       }
       if (typeof data.touchControlEnabled === 'boolean') {
         state.touchServiceEnabled = data.touchControlEnabled;
@@ -1491,7 +1739,7 @@
     state.config = { ...state.config, ...partial };
     syncConfigPills();
     try {
-      await fetch('/api/config', {
+      await fetch(apiUrl('/api/config'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(state.config),
@@ -1693,14 +1941,14 @@
   async function loadPhoneWallpapers() {
     await refreshOfflineWallpapers();
     try {
-      const resp = await fetch('/api/wallpapers');
+      const resp = await fetch(apiUrl('/api/wallpapers'));
       if (resp.ok) {
         const list = await resp.json();
         state.phoneWallpapers = (Array.isArray(list) ? list : []).map((w) => ({
           id: String(w.id),
           title: w.title || '手机动态壁纸',
-          url: w.streamUrl || `/api/media/stream/${encodeURIComponent(w.id)}`,
-          thumbUrl: w.thumbUrl || `/api/media/thumb/${encodeURIComponent(w.id)}`,
+          url: apiUrl(w.streamUrl || `/api/media/stream/${encodeURIComponent(w.id)}`),
+          thumbUrl: apiUrl(w.thumbUrl || `/api/media/thumb/${encodeURIComponent(w.id)}`),
           mimeType: w.mimeType || 'video/mp4',
           size: w.size || 0,
         }));
@@ -1823,7 +2071,7 @@
           el.btnMute.textContent = '🔇';
           v.play().catch(() => {});
           showToast(
-            isDlna ? 'TV 投屏已开始（点击画面任意处恢复声音）' : '视频已静音起播（点击画面恢复声音）',
+            isDlna ? '视频直推已开始（点击画面任意处恢复声音）' : '视频已静音起播（点击画面恢复声音）',
             3600
           );
         }
@@ -1847,10 +2095,16 @@
         }
         break;
       case 'stop':
+        if (state.dlnaKeepOnStop && state.playerMode === 'video' && !v.ended) {
+          showToast('手机端已退出直推 · 车机继续播放当前视频');
+          syncDlnaStateToPhone('STOPPED', true);
+          state.dlnaActive = false;
+          return;
+        }
         state.dlnaActive = false;
         enterWallpaperMode(state.wallpaperId);
         syncDlnaStateToPhone('STOPPED', true);
-        showToast('手机端已退出 TV 投屏，已切回动态壁纸');
+        showToast('手机端已退出视频直推，已切回动态壁纸');
         break;
       case 'seek':
         if (state.playerMode === 'video' && typeof msg.positionSec === 'number') {
@@ -1875,6 +2129,57 @@
         syncDlnaStateToPhone(null, true);
         break;
     }
+  }
+
+  function tryDlnaFallbackOrRecover(track, reasonLabel = '') {
+    if (!track || !track.isDlna) return false;
+    const savedPos = state.dlnaSavedTime > 1.5 ? state.dlnaSavedTime : 0;
+
+    // 1. If direct URL failed without HLS, try direct URL with Hls.js first (opaque M3U8 URL)
+    if (state.dlnaPlaybackSource === 'direct' && !track.isHls && !state.dlnaHlsFallbackTried && window.Hls && window.Hls.isSupported()) {
+      state.dlnaHlsFallbackTried = true;
+      playTrack({ ...track, isHls: true, resumeAt: savedPos });
+      return true;
+    }
+
+    // 2. If direct URL failed (e.g., CORS / restricted hotspot), fall back to phone LAN bridge
+    if (state.dlnaPlaybackSource === 'direct' && track.relayUrl && !state.dlnaRelayTried) {
+      state.dlnaRelayTried = true;
+      state.dlnaPlaybackSource = 'relay';
+      state.dlnaHlsFallbackTried = false;
+      playTrack({
+        ...track,
+        url: track.relayUrl,
+        sourceLabel: '视频直推·中转',
+        isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl || ''),
+        resumeAt: savedPos,
+      });
+      return true;
+    }
+
+    // 3. If phone LAN bridge failed without HLS, try HLS on relay
+    if (state.dlnaPlaybackSource === 'relay' && !track.isHls && !state.dlnaHlsFallbackTried && window.Hls && window.Hls.isSupported()) {
+      state.dlnaHlsFallbackTried = true;
+      playTrack({ ...track, isHls: true, resumeAt: savedPos });
+      return true;
+    }
+
+    // 4. Mid-playback recovery: if phone disconnected while relaying, try switching back to directUrl at savedPos!
+    if (state.dlnaPlaybackSource === 'relay' && track.directUrl && !state.dlnaDirectMidRetryTried && savedPos > 1) {
+      state.dlnaDirectMidRetryTried = true;
+      state.dlnaPlaybackSource = 'direct';
+      showToast('手机已断联，正在切换直连片源继续播放…');
+      playTrack({
+        ...track,
+        url: track.directUrl,
+        sourceLabel: '视频直推·直连',
+        isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl),
+        resumeAt: savedPos,
+      });
+      return true;
+    }
+
+    return false;
   }
 
   function playTrack(track, listType = null, index = -1) {
@@ -1902,6 +2207,7 @@
     destroyHls();
     const url = track.url;
     const isHls = /\.m3u8(\?.*)?$/i.test(url) || !!track.isHls;
+    const resumeAt = typeof track.resumeAt === 'number' && track.resumeAt > 1 ? track.resumeAt : 0;
 
     if (isHls && window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
@@ -1913,15 +2219,14 @@
       hls.loadSource(url);
       hls.attachMedia(el.mediaVideo);
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        if (resumeAt > 0) {
+          try { el.mediaVideo.currentTime = resumeAt; } catch (_) {}
+        }
         safeStartVideoPlay(!!track.isDlna);
       });
       hls.on(window.Hls.Events.ERROR, (_, data) => {
         if (data.fatal) {
-          if (track.isDlna && track.directUrl && !state.dlnaDirectTried) {
-            state.dlnaDirectTried = true;
-            playTrack({ ...track, url: track.directUrl, isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl) });
-            return;
-          }
+          if (tryDlnaFallbackOrRecover(track, data.details)) return;
           el.playerLoader.classList.add('hidden');
           showPlayerError('直播流加载失败', `无法播放该 M3U8 流（${data.details || '网络或跨域限制'}）。`);
         }
@@ -1929,6 +2234,13 @@
     } else {
       el.mediaVideo.src = url;
       el.mediaVideo.load();
+      if (resumeAt > 0) {
+        const onMeta = () => {
+          el.mediaVideo.removeEventListener('loadedmetadata', onMeta);
+          try { el.mediaVideo.currentTime = resumeAt; } catch (_) {}
+        };
+        el.mediaVideo.addEventListener('loadedmetadata', onMeta);
+      }
       safeStartVideoPlay(!!track.isDlna);
     }
 
@@ -1999,6 +2311,9 @@
 
     v.addEventListener('timeupdate', () => {
       if (state.isSeeking) return;
+      if (state.currentTrack && state.currentTrack.isDlna && Number.isFinite(v.currentTime) && v.currentTime > 0) {
+        state.dlnaSavedTime = v.currentTime;
+      }
       el.timeCurrent.textContent = formatTime(v.currentTime);
       if (Number.isFinite(v.duration) && v.duration > 0) {
         el.seekSlider.value = String(Math.round((v.currentTime / v.duration) * 1000));
@@ -2030,17 +2345,8 @@
     v.addEventListener('error', () => {
       if (state.playerMode !== 'video') return;
       const track = state.currentTrack;
-      if (track && track.isDlna) {
-        if (!state.dlnaHlsFallbackTried && !track.isHls && window.Hls && window.Hls.isSupported()) {
-          state.dlnaHlsFallbackTried = true;
-          playTrack({ ...track, isHls: true });
-          return;
-        }
-        if (track.directUrl && !state.dlnaDirectTried) {
-          state.dlnaDirectTried = true;
-          playTrack({ ...track, url: track.directUrl, isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl) });
-          return;
-        }
+      if (track && track.isDlna && tryDlnaFallbackOrRecover(track, 'video_error')) {
+        return;
       }
       el.playerLoader.classList.add('hidden');
       showPlayerError('无法播放当前视频', '请确认视频编码（推荐使用 H.264/AAC MP4 或 M3U8）及网络连接正常。');
@@ -2083,14 +2389,14 @@
   // ==================== Phone Media & Streams Playlist ====================
   async function loadPhoneMedia() {
     try {
-      const resp = await fetch('/api/media/list');
+      const resp = await fetch(apiUrl('/api/media/list'));
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const list = await resp.json();
       state.phoneMedia = (Array.isArray(list) ? list : []).map((m) => ({
         id: String(m.id),
         title: m.title || '手机视频',
-        url: m.streamUrl || `/api/media/stream/${encodeURIComponent(m.id)}`,
-        thumbUrl: m.thumbUrl || `/api/media/thumb/${encodeURIComponent(m.id)}`,
+        url: apiUrl(m.streamUrl || `/api/media/stream/${encodeURIComponent(m.id)}`),
+        thumbUrl: apiUrl(m.thumbUrl || `/api/media/thumb/${encodeURIComponent(m.id)}`),
         duration: m.duration || 0,
         size: m.size || 0,
         sourceLabel: '手机视频',
@@ -2173,7 +2479,7 @@
   async function loadStreamsFromServer() {
     let loaded = null;
     try {
-      const resp = await fetch('/api/playlist');
+      const resp = await fetch(apiUrl('/api/playlist'));
       if (resp.ok) {
         loaded = await resp.json();
       }
@@ -2201,7 +2507,7 @@
   async function saveStreamsToServer() {
     localStorage.setItem(STORAGE_KEYS.streams, JSON.stringify(state.streams));
     try {
-      await fetch('/api/playlist', {
+      await fetch(apiUrl('/api/playlist'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(state.streams),
@@ -2592,6 +2898,7 @@
     setSelectValue(el.selQuality, qNorm);
     setSelectValue(el.selWidthPreset, state.widthMode);
     setSelectValue(el.selAutoWallpaper, state.autoWallpaperOnStop ? '1' : '0');
+    setSelectValue(el.selDlnaKeepOnStop, state.dlnaKeepOnStop ? '1' : '0');
     setSelectValue(el.selDisconnectMode, state.disconnectMode);
   }
 
@@ -2609,6 +2916,36 @@
     });
 
     el.btnTheme.addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
+    if (el.btnSwitchPhone) el.btnSwitchPhone.addEventListener('click', openPhoneSwitchModal);
+    if (el.btnRailPhone) el.btnRailPhone.addEventListener('click', openPhoneSwitchModal);
+    if (el.btnMiniSwitchPhone) el.btnMiniSwitchPhone.addEventListener('click', openPhoneSwitchModal);
+    if (el.btnStandbySwitchPhone) el.btnStandbySwitchPhone.addEventListener('click', openPhoneSwitchModal);
+    if (el.btnOpenPhoneSwitchFromSettings) {
+      el.btnOpenPhoneSwitchFromSettings.addEventListener('click', () => {
+        el.settingsModal.classList.add('hidden');
+        openPhoneSwitchModal();
+      });
+    }
+    if (el.btnClosePhoneSwitch) {
+      el.btnClosePhoneSwitch.addEventListener('click', () => {
+        el.phoneSwitchModal.classList.add('hidden');
+        wakeHud();
+      });
+    }
+    if (el.phoneSwitchModal) {
+      el.phoneSwitchModal.addEventListener('click', (e) => {
+        if (e.target === el.phoneSwitchModal) el.phoneSwitchModal.classList.add('hidden');
+      });
+    }
+    if (el.phoneHostForm) {
+      el.phoneHostForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        switchPhoneHost(el.inputPhoneHost.value);
+      });
+    }
+    if (el.btnScanLanPhones) {
+      el.btnScanLanPhones.addEventListener('click', scanLanPhones);
+    }
     if (el.btnRailTheme) el.btnRailTheme.addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
     if (el.btnRailSettings) el.btnRailSettings.addEventListener('click', () => el.btnSettings.click());
     if (el.btnRailFullscreen) el.btnRailFullscreen.addEventListener('click', togglePageFullscreen);
@@ -2617,7 +2954,7 @@
     // Home Modular Media Widget buttons (Car Player <-> Phone Background Music switcher!)
     const sendPhoneMediaAction = (action) => {
       if (!sendWsCommand({ type: 'phone_media', action })) {
-        fetch('/api/phone/media', {
+        fetch(apiUrl('/api/phone/media'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action }),
@@ -2748,14 +3085,16 @@
       applyDisconnectPromptUi();
       showToast('已切换纯壁纸界面，后台将自动等待手机重连');
     });
-    el.btnMinimizeStandby.addEventListener('click', () => {
-      state.disconnectMode = 'mini';
-      state.disconnectDismissed = false;
-      localStorage.setItem(STORAGE_KEYS.disconnectMode, 'mini');
-      syncConfigPills();
-      applyDisconnectPromptUi();
-      showToast('已最小化连接提示至左下角');
-    });
+    if (el.btnMinimizeStandby) {
+      el.btnMinimizeStandby.addEventListener('click', () => {
+        state.disconnectMode = 'mini';
+        state.disconnectDismissed = false;
+        localStorage.setItem(STORAGE_KEYS.disconnectMode, 'mini');
+        syncConfigPills();
+        applyDisconnectPromptUi();
+        showToast('已最小化连接提示至左下角');
+      });
+    }
     el.btnHideStandby.addEventListener('click', () => {
       state.disconnectDismissed = true;
       applyDisconnectPromptUi();
@@ -3030,8 +3369,15 @@
     el.selAutoWallpaper.addEventListener('change', () => {
       state.autoWallpaperOnStop = el.selAutoWallpaper.value === '1';
       localStorage.setItem(STORAGE_KEYS.autoWallpaperOnStop, el.selAutoWallpaper.value);
-      showToast(state.autoWallpaperOnStop ? '停投/断开时将自动保持纯壁纸界面' : '停投/断开时将保持双栏界面');
+      showToast(state.autoWallpaperOnStop ? '镜像停播/断开时将自动保留影音/壁纸界面' : '镜像停播/断开时将保持双栏界面');
     });
+    if (el.selDlnaKeepOnStop) {
+      el.selDlnaKeepOnStop.addEventListener('change', () => {
+        state.dlnaKeepOnStop = el.selDlnaKeepOnStop.value === '1';
+        localStorage.setItem(STORAGE_KEYS.dlnaKeepOnStop, el.selDlnaKeepOnStop.value);
+        showToast(state.dlnaKeepOnStop ? '手机断联/退出直推时车机将继续播放当前视频' : '视频直推将跟随手机视频软件停止');
+      });
+    }
     el.selDisconnectMode.addEventListener('change', () => {
       const val = el.selDisconnectMode.value;
       state.disconnectMode = val;

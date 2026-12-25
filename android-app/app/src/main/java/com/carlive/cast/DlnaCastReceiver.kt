@@ -103,6 +103,9 @@ class DlnaCastReceiver(
     @Volatile
     private var lastAutoPlayAtMs: Long = 0L
 
+    @Volatile
+    private var activeControllerIp: String = ""
+
     // Track allowed HLS segment URLs resolved from the active DLNA session manifest
     private val allowedSegmentUrls = ConcurrentHashMap<String, String>()
 
@@ -655,7 +658,12 @@ class DlnaCastReceiver(
 </scpd>"""
 
     // ==================== SOAP Control Dispatch ====================
-    fun handleSoapAction(service: String, soapActionHeader: String?, body: String): String {
+    fun handleSoapAction(
+        service: String,
+        soapActionHeader: String?,
+        body: String,
+        remoteIp: String? = null
+    ): String {
         val rawAction = soapActionHeader
             ?.trim()
             ?.trim('"')
@@ -664,14 +672,20 @@ class DlnaCastReceiver(
             ?: extractSoapActionFromBody(body)
 
         return when (service) {
-            "avtransport" -> handleAvTransportSoap(rawAction, body)
+            "avtransport" -> handleAvTransportSoap(rawAction, body, remoteIp.orEmpty())
             "renderingcontrol" -> handleRenderingControlSoap(rawAction, body)
             "connectionmanager" -> handleConnectionManagerSoap(rawAction)
             else -> wrapSoapResponse(AVT_NS, "${rawAction}Response", "")
         }
     }
 
-    private fun handleAvTransportSoap(action: String, body: String): String {
+    private fun isCurrentControllerOrAny(remoteIp: String): Boolean {
+        val owner = activeControllerIp
+        if (owner.isBlank() || remoteIp.isBlank()) return true
+        return owner == remoteIp
+    }
+
+    private fun handleAvTransportSoap(action: String, body: String, remoteIp: String): String {
         return when (action) {
             "SetAVTransportURI" -> {
                 val uri = unescapeXml(extractTagValue(body, "CurrentURI").trim())
@@ -679,6 +693,7 @@ class DlnaCastReceiver(
                 val title = extractTitleFromMeta(metaRaw).ifBlank { deriveTitleFromUri(uri) }
                 if (uri.isNotBlank()) {
                     allowedSegmentUrls.clear()
+                    activeControllerIp = remoteIp
                     currentUri = uri
                     currentMetaData = metaRaw
                     currentTitle = title
@@ -703,38 +718,47 @@ class DlnaCastReceiver(
             }
 
             "Play" -> {
-                transportState = "PLAYING"
-                val now = System.currentTimeMillis()
-                // Avoid sending duplicate play command immediately after SetAVTransportURI auto-play
-                val justStarted = (currentUri == lastAutoPlayUri && now - lastAutoPlayAtMs < 1200L)
-                if (!justStarted) {
-                    onControlCommand("play", null, null, null)
+                if (isCurrentControllerOrAny(remoteIp)) {
+                    transportState = "PLAYING"
+                    val now = System.currentTimeMillis()
+                    // Avoid sending duplicate play command immediately after SetAVTransportURI auto-play
+                    val justStarted = (currentUri == lastAutoPlayUri && now - lastAutoPlayAtMs < 1200L)
+                    if (!justStarted) {
+                        onControlCommand("play", null, null, null)
+                    }
+                    onStateChanged()
                 }
-                onStateChanged()
                 wrapSoapResponse(AVT_NS, "PlayResponse", "")
             }
 
             "Pause" -> {
-                transportState = "PAUSED_PLAYBACK"
-                onControlCommand("pause", null, null, null)
-                onStateChanged()
+                if (isCurrentControllerOrAny(remoteIp)) {
+                    transportState = "PAUSED_PLAYBACK"
+                    onControlCommand("pause", null, null, null)
+                    onStateChanged()
+                }
                 wrapSoapResponse(AVT_NS, "PauseResponse", "")
             }
 
             "Stop" -> {
-                transportState = "STOPPED"
-                onControlCommand("stop", null, null, null)
-                onStateChanged()
+                // Only allow the active casting phone to stop; a previously disconnected phone closing its app won't stop a new phone's video!
+                if (isCurrentControllerOrAny(remoteIp)) {
+                    transportState = "STOPPED"
+                    onControlCommand("stop", null, null, null)
+                    onStateChanged()
+                }
                 wrapSoapResponse(AVT_NS, "StopResponse", "")
             }
 
             "Seek" -> {
-                val target = extractTagValue(body, "Target").trim()
-                val sec = parseDurationToSeconds(target)
-                if (sec >= 0) {
-                    positionSec = sec
-                    onControlCommand("seek", sec, null, null)
-                    onStateChanged()
+                if (isCurrentControllerOrAny(remoteIp)) {
+                    val target = extractTagValue(body, "Target").trim()
+                    val sec = parseDurationToSeconds(target)
+                    if (sec >= 0) {
+                        positionSec = sec
+                        onControlCommand("seek", sec, null, null)
+                        onStateChanged()
+                    }
                 }
                 wrapSoapResponse(AVT_NS, "SeekResponse", "")
             }

@@ -2516,6 +2516,18 @@ body.compact-dock .top-dock .icon-pill-btn {
 }
 
 /* ==================== Compact Screen Adjustments ==================== */
+.phone-switch-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.addr-item.active-phone {
+  border-color: var(--accent);
+  background: rgba(45, 212, 191, 0.14);
+}
+
 @media (max-width: 1024px) {
   .brand-name, .btn-lbl {
     display: none;

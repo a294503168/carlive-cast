@@ -42,14 +42,18 @@
     <!-- Layout mode switch: Modular Home / Far-Left Split / Mirror Full / Player & Wallpaper Full -->
     <nav class="mode-segment" aria-label="视图模式">
       <button class="seg-btn active" data-layout="home" title="模块化车机主页">主页</button>
-      <button class="seg-btn" data-layout="split" title="最左贴边手机投屏 + 右侧播放器">双屏</button>
-      <button class="seg-btn" data-layout="mirror-only" title="仅显示手机投屏">投屏</button>
-      <button class="seg-btn" data-layout="player-only" title="纯壁纸 / 播放器全屏">壁纸</button>
+      <button class="seg-btn" data-layout="split" title="最左贴边屏幕镜像 + 右侧播放器">双屏</button>
+      <button class="seg-btn" data-layout="mirror-only" title="仅显示手机屏幕镜像">镜像</button>
+      <button class="seg-btn" data-layout="player-only" title="影音播放 / 纯壁纸全屏">影音</button>
     </nav>
 
     <div class="dock-divider"></div>
 
     <div class="dock-actions">
+      <button id="btnSwitchPhone" class="icon-pill-btn" title="切换或连接车内其他手机（不中断视频播放）">
+        <span class="btn-ico">⇄</span>
+        <span class="btn-lbl">切手机</span>
+      </button>
       <button id="btnTheme" class="icon-pill-btn" title="切换夜间/日间主题">
         <span class="btn-ico" id="themeIcon">☾</span>
         <span class="btn-lbl" id="themeLabel">夜间</span>
@@ -100,22 +104,23 @@
           </svg>
           <span>双屏</span>
         </button>
-        <button class="rail-btn" data-layout="mirror-only" title="手机投屏全屏">
+        <button class="rail-btn" data-layout="mirror-only" title="手机屏幕镜像全屏">
           <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="6" y="2.5" width="12" height="19" rx="2.5"></rect>
             <line x1="10" y1="18" x2="14" y2="18"></line>
           </svg>
-          <span>投屏</span>
+          <span>镜像</span>
         </button>
-        <button class="rail-btn" data-layout="player-only" title="极屏壁纸与影音全屏">
+        <button class="rail-btn" data-layout="player-only" title="视频直推与动态壁纸全屏">
           <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="6 4 20 12 6 20 6 4"></polygon>
           </svg>
-          <span>壁纸/影音</span>
+          <span>影音/壁纸</span>
         </button>
       </nav>
 
       <div class="rail-bottom">
+        <button id="btnRailPhone" class="rail-mini-btn" title="切换/连接其他手机（不断视频）">⇄</button>
         <button id="btnRailTheme" class="rail-mini-btn" title="切换夜间/日间">
           <span id="railThemeIcon">☾</span>
         </button>
@@ -188,15 +193,15 @@
             <div class="standby-card glass-card">
               <div class="standby-badge">
                 <span class="step-num">1</span>
-                <span id="standbyStateLabel">等待手机开启投屏</span>
+                <span id="standbyStateLabel">等待手机开启屏幕镜像</span>
               </div>
-              <h2 class="standby-title">手机投屏模块</h2>
+              <h2 class="standby-title">手机屏幕镜像模块</h2>
               <p class="standby-desc" id="standbyDesc">
-                在手机端打开「极屏投屏」点击<strong>开始投屏</strong>，画面将自动适配本窗口分辨率显示。
+                在手机端点击<strong>开始屏幕镜像</strong>（支持小米单应用或整屏）；或直接用任意同网手机在视频软件点 TV 图标<strong>视频直推</strong>。
               </p>
               <div class="standby-info-grid">
                 <div class="info-chip">
-                  <span class="chip-k">连接设备</span>
+                  <span class="chip-k">当前连接手机</span>
                   <span class="chip-v" id="standbyDeviceName">正在识别…</span>
                 </div>
                 <div class="info-chip">
@@ -206,8 +211,8 @@
               </div>
               <div class="standby-actions">
                 <button id="btnReconnectMirror" class="primary-pill-btn">重新连接</button>
+                <button id="btnStandbySwitchPhone" class="ghost-pill-btn">换手机</button>
                 <button id="btnPureWallpaperMode" class="ghost-pill-btn">纯壁纸</button>
-                <button id="btnMinimizeStandby" class="ghost-pill-btn">最小化</button>
                 <button id="btnHideStandby" class="ghost-pill-btn">隐藏</button>
               </div>
             </div>
@@ -313,8 +318,8 @@
               </div>
             </div>
 
-            <!-- HTML5 Video Element (MP4 / WebM / Phone Local Video / HLS M3U8) -->
-            <video id="mediaVideo" class="media-video hidden" playsinline webkit-playsinline preload="metadata"></video>
+            <!-- HTML5 Video Element (MP4 / WebM / Phone Local Video / HLS M3U8 / Direct Video Push) -->
+            <video id="mediaVideo" class="media-video hidden" playsinline webkit-playsinline preload="metadata" referrerpolicy="no-referrer"></video>
 
             <!-- Buffering Spinner -->
             <div id="playerLoader" class="player-loader hidden" aria-hidden="true">
@@ -498,8 +503,9 @@
         <div class="setting-section compact-section">
           <div class="section-heading compact-heading">
             <span class="step-num">1</span>
-            <span>局域网访问地址</span>
-            <span class="heading-tip">车机连手机开热点 · 手机连车机连同Wi-Fi</span>
+            <span>局域网访问与多手机切换</span>
+            <span class="heading-tip">当前手机断联可无缝切换连接车内其他手机</span>
+            <button id="btnOpenPhoneSwitchFromSettings" class="mini-pill-btn accent-mini" style="margin-left:auto;">⇄ 连接其他手机</button>
           </div>
           <div id="lanAddressesBox" class="address-grid">
             <div class="empty-hint">正在读取手机网卡地址…</div>
@@ -509,12 +515,12 @@
         <div class="setting-section compact-section">
           <div class="section-heading compact-heading">
             <span class="step-num">2</span>
-            <span>自适应分辨率、60Hz 帧率与离线壁纸</span>
+            <span>屏幕镜像参数、60Hz 帧率与视频直推策略</span>
           </div>
 
           <div class="settings-select-grid">
             <label class="select-field">
-              <span>投屏清晰度</span>
+              <span>屏幕镜像清晰度</span>
               <select id="selResolution" class="cockpit-select">
                 <option value="0" selected>自动适配界面（推荐）</option>
                 <option value="480">480p 省流</option>
@@ -553,7 +559,7 @@
             </label>
 
             <label class="select-field">
-              <span>双屏左侧投屏宽度</span>
+              <span>双屏左侧镜像宽度</span>
               <select id="selWidthPreset" class="cockpit-select">
                 <option value="auto" selected>贴合手机比例</option>
                 <option value="28">窄栏 28%</option>
@@ -564,14 +570,22 @@
             </label>
 
             <label class="select-field">
-              <span>停投 / 断开界面行为</span>
+              <span>镜像停播 / 断开界面行为</span>
               <select id="selAutoWallpaper" class="cockpit-select">
-                <option value="1" selected>自动保留纯壁纸界面</option>
+                <option value="1" selected>自动保留影音/壁纸界面</option>
                 <option value="0">保持当前布局</option>
               </select>
             </label>
 
-            <label class="select-field full-span">
+            <label class="select-field">
+              <span>视频直推防断联策略</span>
+              <select id="selDlnaKeepOnStop" class="cockpit-select">
+                <option value="1" selected>断联/退出保持继续播放（推荐）</option>
+                <option value="0">跟随手机视频App退出停止</option>
+              </select>
+            </label>
+
+            <label class="select-field">
               <span>连接断开提示方式</span>
               <select id="selDisconnectMode" class="cockpit-select">
                 <option value="auto" selected>自动隐藏（4秒后自动消失·推荐）</option>
@@ -585,7 +599,7 @@
 
         <!-- Open-Source License Attribution Footer -->
         <div class="oss-footer-bar">
-          <span><strong>极屏投屏 Live v2.1.0</strong> · MIT License 开源免费 · 内置视频软件 TV 投屏 (DLNA) 接收</span>
+          <span><strong>极屏投屏 Live v2.2.0</strong> · MIT License 开源免费 · 屏幕镜像 + 视频直推 (DLNA) 多手机接力</span>
           <span>第三方致谢：hls.js / ZXing / AndroidX / Kotlin (Apache-2.0)</span>
         </div>
       </div>
@@ -618,12 +632,43 @@
     </div>
   </div>
 
+  <!-- ==================== MULTI-PHONE SWITCH & DISCOVERY MODAL (Zero Reload!) ==================== -->
+  <div id="phoneSwitchModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="phoneSwitchTitle">
+    <div class="modal-dialog glass-card small-modal">
+      <div class="modal-header compact-header">
+        <div>
+          <h3 id="phoneSwitchTitle">切换 / 连接车内其他手机</h3>
+          <p class="modal-sub">无需刷新页面、不中断正在播放的视频，即可切换镜像与视频直推来源</p>
+        </div>
+        <button id="btnClosePhoneSwitch" class="round-glass-btn small">✕</button>
+      </div>
+      <div class="modal-body">
+        <form id="phoneHostForm" class="phone-switch-form">
+          <input id="inputPhoneHost" type="text" class="cockpit-input" placeholder="输入其他手机局域网 IP（如 192.168.1.105 或 10.0.0.105:8080）" autocomplete="off" required />
+          <div class="form-btn-row">
+            <button type="submit" class="primary-pill-btn small">立即连接该手机</button>
+            <button type="button" id="btnScanLanPhones" class="ghost-pill-btn small">↻ 扫描同网段手机</button>
+          </div>
+        </form>
+        <div id="lanScanStatus" class="pane-note hidden">正在扫描局域网内已打开极屏投屏的其他手机…</div>
+        <div class="wp-section-label">已发现与历史连接的手机（断联时将自动尝试接力）</div>
+        <div id="knownPhonesList" class="address-grid">
+          <div class="empty-hint">暂无其他历史手机记录</div>
+        </div>
+        <div class="pane-note">
+          提示：只要车内任意一台已连手机开着本 App，其余苹果/安卓手机<strong>无需安装 App</strong>，直接在 B站/腾讯/爱奇艺/优酷点 TV 图标选「极屏影音 · 车载」即可推片。
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Minimizable / Auto-Hide Floating Disconnect Pill -->
   <div id="miniDisconnectPill" class="mini-disconnect-pill glass-pill hidden" role="status">
     <span class="status-dot offline" id="miniDisconnectDot"></span>
     <span id="miniDisconnectText">离线壁纸中</span>
     <button id="btnMiniRestoreSplit" class="mini-pill-action" title="返回主页或双屏">主页</button>
-    <button id="btnMiniReconnect" class="mini-pill-action" title="尝试重新连接手机">重连</button>
+    <button id="btnMiniSwitchPhone" class="mini-pill-action" title="切换连接车内其他手机（不断视频）">换手机</button>
+    <button id="btnMiniReconnect" class="mini-pill-action" title="尝试重新连接当前手机">重连</button>
     <button id="btnMiniDismiss" class="mini-pill-action dismiss" title="立即隐藏提示">✕</button>
   </div>
 
