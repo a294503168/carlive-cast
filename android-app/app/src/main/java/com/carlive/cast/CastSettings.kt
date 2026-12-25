@@ -27,6 +27,27 @@ class CastSettings(context: Context) {
             prefs.edit().putInt(KEY_PORT, value.coerceIn(1024, 65535)).apply()
         }
 
+    var dlnaEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DLNA_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_DLNA_ENABLED, value).apply()
+        }
+
+    var dlnaDeviceName: String
+        get() = prefs.getString(KEY_DLNA_NAME, DEFAULT_DLNA_NAME)?.takeIf { it.isNotBlank() } ?: DEFAULT_DLNA_NAME
+        set(value) {
+            val clean = value.trim().ifBlank { DEFAULT_DLNA_NAME }
+            prefs.edit().putString(KEY_DLNA_NAME, clean).apply()
+        }
+
+    fun getOrCreateDlnaUuid(): String {
+        val existing = prefs.getString(KEY_DLNA_UUID, null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = java.util.UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_DLNA_UUID, created).apply()
+        return created
+    }
+
     var config: CastConfig
         get() {
             // One-time upgrade migration so existing v1.0/v1.1 users get Auto Viewport Resolution & 85% quality
@@ -156,5 +177,9 @@ class CastSettings(context: Context) {
         private const val KEY_MANUAL_VIDEOS = "manual_video_uris_json"
         private const val KEY_WALLPAPER_URIS = "wallpaper_media_uris_json"
         private const val KEY_MIGRATED_AUTO_V13 = "migrated_auto_v13"
+        private const val KEY_DLNA_ENABLED = "dlna_enabled"
+        private const val KEY_DLNA_NAME = "dlna_device_name"
+        private const val KEY_DLNA_UUID = "dlna_device_uuid"
+        private const val DEFAULT_DLNA_NAME = "极屏投屏 Live (车载)"
     }
 }

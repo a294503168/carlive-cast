@@ -17,12 +17,12 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 
 /**
- * Permanent Foreground Service keeping LocalCastServer, background phone video streaming,
- * Shizuku background virtual display, and MediaProjection alive on HyperOS / HarmonyOS / ColorOS / OriginOS.
+ * Permanent Foreground Service keeping LocalCastServer, DLNA TV-cast receiver,
+ * background phone video streaming, and MediaProjection alive on Android / HyperOS.
  * - ACTION_KEEP_ALIVE: runs with FOREGROUND_SERVICE_TYPE_DATA_SYNC (so going to background NEVER stops playback!)
  * - ACTION_START_MIRROR: promotes to MEDIA_PROJECTION | DATA_SYNC
- * - ACTION_STOP_CAST: stops screen capture / virtual display, and smoothly stays in DATA_SYNC server keep-alive
- * - ACTION_SHUTDOWN: fully stops service & server when explicitly requested from notification
+ * - ACTION_STOP_CAST: stops screen capture and smoothly stays in DATA_SYNC server keep-alive
+ * - ACTION_SHUTDOWN: fully stops service, DLNA receiver & server when explicitly requested from notification
  */
 class CastForegroundService : Service() {
 
@@ -41,6 +41,7 @@ class CastForegroundService : Service() {
         when (intent?.action) {
             ACTION_SHUTDOWN -> {
                 CastRuntime.stopAnyCasting()
+                CastRuntime.dlnaReceiver.stop()
                 releaseLocks()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -76,7 +77,6 @@ class CastForegroundService : Service() {
                     return START_STICKY
                 }
 
-                CastRuntime.virtualDisplay.stop()
                 promoteMediaProjectionForeground()
                 acquireLocks()
                 CastRuntime.ensureServerStarted(this)
@@ -211,9 +211,12 @@ class CastForegroundService : Service() {
 
         val bestIp = NetworkUtils.discoverLanAddresses().firstOrNull()?.ip ?: "局域网"
         val port = CastRuntime.settings.port
+        val dlnaSnap = CastRuntime.dlnaReceiver.getStatusSnapshot()
         val modeDesc = when {
-            CastRuntime.virtualDisplay.isRunning -> "独立后台虚拟屏运行中"
             CastRuntime.captureEngine.isRunning -> "实时投屏推流中"
+            dlnaSnap.transportState == "PLAYING" && dlnaSnap.currentTitle.isNotBlank() ->
+                "TV投屏播放中：${dlnaSnap.currentTitle}"
+            dlnaSnap.running -> "后台常驻中（支持视频App TV投屏）"
             else -> "后台服务运行中（车机播放不断流）"
         }
 

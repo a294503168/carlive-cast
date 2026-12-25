@@ -95,6 +95,8 @@ class ScreenCaptureEngine(
 
     private var lastEncodedNs = 0L
     private var lastPublishedMs = 0L
+    private var lastRealFrameMs = 0L
+    private var pendingRebindAfterResize = false
     private var hasTrailingFrame = false
     private var fpsCount = 0
     private var fpsWindowStartMs = 0L
@@ -106,6 +108,25 @@ class ScreenCaptureEngine(
         override fun onStop() {
             stop()
             onStoppedBySystem()
+        }
+
+        override fun onCapturedContentResize(width: Int, height: Int) {
+            if (running.get() && width > 0 && height > 0) {
+                captureHandler?.let { h ->
+                    h.removeCallbacks(pendingOrientationRunnable)
+                    h.postDelayed(pendingOrientationRunnable, 120L)
+                }
+            }
+        }
+
+        override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+            // Keep running cleanly; re-emit latest frame if visibility toggles back
+            if (isVisible && running.get()) {
+                captureHandler?.post {
+                    val src = cleanSourceBitmap ?: return@post
+                    encodeAndPublishBitmap(src)
+                }
+            }
         }
     }
 
@@ -142,6 +163,17 @@ class ScreenCaptureEngine(
             val rot = try { display?.rotation ?: lastRotation } catch (_: Exception) { lastRotation }
             if (lastRotation != -1 && rot != lastRotation) {
                 reconfigureOrientationIfNeeded()
+            }
+            // Watchdog: if VirtualDisplay stalled after an orientation resize on Android 14/15 HyperOS, re-bind surface once
+            if (pendingRebindAfterResize && nowMs - lastRealFrameMs >= 1600L) {
+                pendingRebindAfterResize = false
+                try {
+                    val vd = virtualDisplay
+                    val reader = imageReader
+                    if (vd != null && reader != null) {
+                        vd.surface = reader.surface
+                    }
+                } catch (_: Throwable) {}
             }
             // Re-emit latest frame every 1.2s when screen is static so HyperOS/TCP never freezes idle socket
             val existing = latestFrame.get()
@@ -376,12 +408,13 @@ class ScreenCaptureEngine(
         try {
             val newReader = createReader(base.width, base.height, handler)
             imageReader = newReader
-            // Do NOT set vd.surface = null before resize; swap directly so HyperOS MediaProjection stays active!
-            vd.resize(base.width, base.height, base.dpi)
+            // Bind new reader surface first, then resize VirtualDisplay to avoid Android 14/15 BufferQueue stall
             vd.surface = newReader.surface
+            vd.resize(base.width, base.height, base.dpi)
+            pendingRebindAfterResize = true
             handler.postDelayed({
                 try { oldReader?.close() } catch (_: Exception) {}
-            }, 150L)
+            }, 220L)
         } catch (_: Throwable) {}
     }
 
@@ -402,6 +435,8 @@ class ScreenCaptureEngine(
 
         try {
             if (!running.get()) return
+            lastRealFrameMs = System.currentTimeMillis()
+            pendingRebindAfterResize = false
 
             val w = image.width
             val h = image.height

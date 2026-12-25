@@ -8,7 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
-import android.graphics.Color
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -22,7 +22,6 @@ import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -33,23 +32,22 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
-import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var tvConnectionPill: TextView
     private lateinit var tvCastStateTitle: TextView
     private lateinit var tvCastStateSub: TextView
-    private lateinit var tvShizukuBadge: TextView
-    private lateinit var btnStartVirtualCast: MaterialButton
     private lateinit var btnToggleCast: MaterialButton
     private lateinit var ivQrCode: ImageView
     private lateinit var tvPrimaryLabel: TextView
     private lateinit var tvPrimaryUrl: TextView
     private lateinit var etPort: EditText
-    private lateinit var btnGrantShizuku: MaterialButton
     private lateinit var btnBatteryKeepAlive: MaterialButton
     private lateinit var btnOpenAccessibility: MaterialButton
+    private lateinit var tvDlnaTitle: TextView
+    private lateinit var tvDlnaSub: TextView
+    private lateinit var btnToggleDlna: MaterialButton
     private lateinit var tvMediaSummary: TextView
     private lateinit var hsvWallpapers: HorizontalScrollView
     private lateinit var chipGroupWallpapers: ChipGroup
@@ -59,17 +57,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var spinnerFps: Spinner
     private lateinit var spinnerQuality: Spinner
 
-    private lateinit var pageCast: ScrollView
-    private lateinit var pageMedia: ScrollView
-    private lateinit var pageSettings: ScrollView
-    private lateinit var tabCast: MaterialButton
-    private lateinit var tabMedia: MaterialButton
-    private lateinit var tabSettings: MaterialButton
-
     private val resValues = listOf(0, 480, 540, 720, 1080)
     private val resLabels = listOf("自动适配界面", "480p 省流", "540p 流畅", "720p 高清", "1080p 超清")
+
     private val fpsValues = listOf(15, 24, 30, 45, 60)
     private val fpsLabels = listOf("15Hz", "24Hz", "30Hz", "45Hz", "60Hz 丝滑")
+
     private val qualValues = listOf(70, 85, 92)
     private val qualLabels = listOf("70% 流畅", "85% 高清", "92% 原画")
 
@@ -78,23 +71,11 @@ class MainActivity : AppCompatActivity() {
     private var selectedUrl: String = ""
     private var suppressSpinnerCallbacks = false
 
-    private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
-        runOnUiThread {
-            CastRuntime.notifyListeners()
-            val granted = grantResult == PackageManager.PERMISSION_GRANTED
-            Toast.makeText(
-                this,
-                if (granted) "Shizuku 已授权！现在可以开启独立后台虚拟屏投屏" else "未获得 Shizuku 授权",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-    }
-
     private val screenCaptureLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK && result.data != null) {
                 CastForegroundService.startCasting(this, result.resultCode, result.data!!)
-                Toast.makeText(this, "已开启普通主屏镜像投屏", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已开始局域网投屏，车机浏览器将自动显示画面", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, "已取消屏幕录制授权", Toast.LENGTH_SHORT).show()
             }
@@ -109,11 +90,8 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             refreshMediaSummary()
             CastRuntime.notifyMediaChanged()
-            Toast.makeText(
-                this,
-                if (granted) "已授权扫描相册视频" else "未授予相册权限，可使用「手动选片」",
-                Toast.LENGTH_SHORT
-            ).show()
+            val msg = if (granted) "已授权扫描手机视频，车机播放器可直接浏览" else "未授予相册权限，可使用「选视频共享」"
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         }
 
     private val pickWallpaperLauncher =
@@ -121,7 +99,10 @@ class MainActivity : AppCompatActivity() {
             if (uris.isNullOrEmpty()) return@registerForActivityResult
             uris.forEach { uri ->
                 try {
-                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
                 } catch (_: Exception) {}
                 CastRuntime.settings.addWallpaperMediaUri(uri.toString())
             }
@@ -130,22 +111,27 @@ class MainActivity : AppCompatActivity() {
             CastRuntime.notifyMediaChanged()
             list.firstOrNull()?.let { first ->
                 CastRuntime.pushWallpaperToCar(first)
-                Toast.makeText(this, "已设为车机离线动态壁纸：${first.title}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已设为车机动态壁纸：${first.title}", Toast.LENGTH_SHORT).show()
             }
         }
 
     private val pickVideoLauncher =
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNullOrEmpty()) return@registerForActivityResult
+            var added = 0
             uris.forEach { uri ->
                 try {
-                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
                 } catch (_: Exception) {}
                 CastRuntime.settings.addManualVideoUri(uri.toString())
+                added++
             }
             refreshMediaSummary()
             CastRuntime.notifyMediaChanged()
-            Toast.makeText(this, "已添加 ${uris.size} 个视频到车机片单", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "已添加 $added 个视频到车机共享片单", Toast.LENGTH_SHORT).show()
         }
 
     private val runtimeListener: (RuntimeSnapshot) -> Unit = { snap ->
@@ -159,7 +145,7 @@ class MainActivity : AppCompatActivity() {
         CastRuntime.init(this)
         CastRuntime.ensureServerStarted(this)
 
-        // Immediately start permanent DATA_SYNC foreground service so going to background NEVER stops playback!
+        // Start permanent DATA_SYNC foreground service immediately so background playback & DLNA never stop
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -168,14 +154,9 @@ class MainActivity : AppCompatActivity() {
             CastForegroundService.ensureKeepAlive(this)
         }
 
-        try {
-            Shizuku.addRequestPermissionResultListener(shizukuPermListener)
-        } catch (_: Throwable) {}
-
         bindViews()
         setupSpinners()
         bindActions()
-        selectBottomTab(0)
         syncSpinners(CastRuntime.settings.config)
         etPort.setText(CastRuntime.settings.port.toString())
         refreshNetworkAddresses()
@@ -200,27 +181,20 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
-    override fun onDestroy() {
-        try {
-            Shizuku.removeRequestPermissionResultListener(shizukuPermListener)
-        } catch (_: Throwable) {}
-        super.onDestroy()
-    }
-
     private fun bindViews() {
         tvConnectionPill = findViewById(R.id.tvConnectionPill)
         tvCastStateTitle = findViewById(R.id.tvCastStateTitle)
         tvCastStateSub = findViewById(R.id.tvCastStateSub)
-        tvShizukuBadge = findViewById(R.id.tvShizukuBadge)
-        btnStartVirtualCast = findViewById(R.id.btnStartVirtualCast)
         btnToggleCast = findViewById(R.id.btnToggleCast)
         ivQrCode = findViewById(R.id.ivQrCode)
         tvPrimaryLabel = findViewById(R.id.tvPrimaryLabel)
         tvPrimaryUrl = findViewById(R.id.tvPrimaryUrl)
         etPort = findViewById(R.id.etPort)
-        btnGrantShizuku = findViewById(R.id.btnGrantShizuku)
         btnBatteryKeepAlive = findViewById(R.id.btnBatteryKeepAlive)
         btnOpenAccessibility = findViewById(R.id.btnOpenAccessibility)
+        tvDlnaTitle = findViewById(R.id.tvDlnaTitle)
+        tvDlnaSub = findViewById(R.id.tvDlnaSub)
+        btnToggleDlna = findViewById(R.id.btnToggleDlna)
         tvMediaSummary = findViewById(R.id.tvMediaSummary)
         hsvWallpapers = findViewById(R.id.hsvWallpapers)
         chipGroupWallpapers = findViewById(R.id.chipGroupWallpapers)
@@ -229,33 +203,6 @@ class MainActivity : AppCompatActivity() {
         spinnerRes = findViewById(R.id.spinnerRes)
         spinnerFps = findViewById(R.id.spinnerFps)
         spinnerQuality = findViewById(R.id.spinnerQuality)
-
-        pageCast = findViewById(R.id.pageCast)
-        pageMedia = findViewById(R.id.pageMedia)
-        pageSettings = findViewById(R.id.pageSettings)
-        tabCast = findViewById(R.id.tabCast)
-        tabMedia = findViewById(R.id.tabMedia)
-        tabSettings = findViewById(R.id.tabSettings)
-    }
-
-    private fun selectBottomTab(idx: Int) {
-        pageCast.visibility = if (idx == 0) View.VISIBLE else View.GONE
-        pageMedia.visibility = if (idx == 1) View.VISIBLE else View.GONE
-        pageSettings.visibility = if (idx == 2) View.VISIBLE else View.GONE
-
-        val mint = ContextCompat.getColor(this, R.color.accent_mint)
-        val darkTxt = ContextCompat.getColor(this, R.color.accent_dark_text)
-        val subTxt = ContextCompat.getColor(this, R.color.text_secondary)
-
-        listOf(tabCast, tabMedia, tabSettings).forEachIndexed { i, btn ->
-            if (i == idx) {
-                btn.backgroundTintList = ColorStateList.valueOf(mint)
-                btn.setTextColor(darkTxt)
-            } else {
-                btn.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
-                btn.setTextColor(subTxt)
-            }
-        }
     }
 
     private fun setupSpinners() {
@@ -306,55 +253,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindActions() {
-        tabCast.setOnClickListener { selectBottomTab(0) }
-        tabMedia.setOnClickListener { selectBottomTab(1) }
-        tabSettings.setOnClickListener { selectBottomTab(2) }
-
-        btnStartVirtualCast.setOnClickListener {
-            if (CastRuntime.virtualDisplay.isRunning) {
-                CastForegroundService.stopCasting(this)
-                Toast.makeText(this, "已关闭后台独立虚拟屏（后台播放服务继续保活）", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            if (!CastRuntime.virtualDisplay.isShizukuAvailable()) {
-                showShizukuGuideDialog()
-                return@setOnClickListener
-            }
-            if (!CastRuntime.virtualDisplay.isShizukuGranted()) {
-                CastRuntime.virtualDisplay.requestShizukuPermission()
-                return@setOnClickListener
-            }
-            CastRuntime.startVirtualDisplayCast(this) { ok, msg ->
-                runOnUiThread {
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-
         btnToggleCast.setOnClickListener {
-            if (CastRuntime.isAnyCastActive()) {
+            if (CastRuntime.captureEngine.isRunning) {
                 CastForegroundService.stopCasting(this)
-                Toast.makeText(this, "已停止投屏（车机自动保留壁纸，后台播放不中断）", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已停止镜像投屏（车机保留壁纸，后台播放与 TV 投屏不受影响）", Toast.LENGTH_SHORT).show()
             } else {
-                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+                requestScreenCaptureConsent()
             }
         }
 
-        btnGrantShizuku.setOnClickListener {
-            if (!CastRuntime.virtualDisplay.isShizukuAvailable()) {
-                showShizukuGuideDialog()
-            } else if (CastRuntime.virtualDisplay.isShizukuGranted()) {
-                Toast.makeText(this, "Shizuku 已授权就绪，可在「投屏」页一键开启后台虚拟屏", Toast.LENGTH_SHORT).show()
-            } else {
-                CastRuntime.virtualDisplay.requestShizukuPermission()
-            }
+        btnToggleDlna.setOnClickListener {
+            val next = !CastRuntime.dlnaReceiver.isRunning
+            CastRuntime.setDlnaEnabled(next)
+            Toast.makeText(
+                this,
+                if (next) "已开启视频软件 TV 投屏接收（DLNA）" else "已关闭视频软件 TV 投屏接收",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        findViewById<MaterialButton>(R.id.btnDlnaHelp).setOnClickListener {
+            showDlnaGuideDialog()
         }
 
         findViewById<MaterialButton>(R.id.btnRefreshNet).setOnClickListener {
             val prevCount = lanList.size
             val fresh = NetworkUtils.discoverLanAddresses()
-            selectedLanIdx = if (fresh.size > 1 && fresh.size == prevCount) (selectedLanIdx + 1) % fresh.size else 0
+            selectedLanIdx = if (fresh.size > 1 && fresh.size == prevCount) {
+                (selectedLanIdx + 1) % fresh.size
+            } else {
+                0
+            }
             lanList = fresh
             applySelectedLanAddress()
             Toast.makeText(this, "当前地址：$selectedUrl", Toast.LENGTH_SHORT).show()
@@ -378,7 +307,9 @@ class MainActivity : AppCompatActivity() {
             try {
                 startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
             } catch (_: Exception) {
-                try { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } catch (_: Exception) {}
+                try {
+                    startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                } catch (_: Exception) {}
             }
         }
 
@@ -392,39 +323,41 @@ class MainActivity : AppCompatActivity() {
                 val ok = CastRuntime.restartServer(port)
                 runOnUiThread {
                     refreshNetworkAddresses()
-                    Toast.makeText(this, if (ok) "服务已切换至端口 $port" else "端口 $port 启动失败", Toast.LENGTH_SHORT).show()
+                    val msg = if (ok) "服务已切换至端口 $port" else "端口 $port 启动失败，请更换"
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
             }.start()
         }
 
-        findViewById<MaterialButton>(R.id.btnOpenLicense).setOnClickListener { showOpenSourceDialog() }
-        btnBatteryKeepAlive.setOnClickListener { requestBatteryExemption() }
+        findViewById<MaterialButton>(R.id.btnOpenLicense).setOnClickListener {
+            showOpenSourceDialog()
+        }
+
+        btnBatteryKeepAlive.setOnClickListener {
+            requestBatteryExemption()
+        }
 
         btnOpenAccessibility.setOnClickListener {
             try {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                Toast.makeText(this, "请在「已下载的应用」中开启「极屏投屏 · 车机反向触控」", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    this,
+                    "请在「已下载的应用」中开启「极屏投屏 · 车机反向触控」",
+                    Toast.LENGTH_LONG
+                ).show()
             } catch (_: Exception) {
-                Toast.makeText(this, "请在系统设置中进入无障碍服务", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "请在系统设置中手动进入无障碍设置", Toast.LENGTH_SHORT).show()
             }
-        }
-
-        findViewById<MaterialButton>(R.id.btnBgMusicPrev).setOnClickListener {
-            PhoneMediaController.dispatchAction(this, "prev")
-        }
-        findViewById<MaterialButton>(R.id.btnBgMusicPlay).setOnClickListener {
-            PhoneMediaController.dispatchAction(this, "play_pause")
-        }
-        findViewById<MaterialButton>(R.id.btnBgMusicNext).setOnClickListener {
-            PhoneMediaController.dispatchAction(this, "next")
         }
 
         findViewById<MaterialButton>(R.id.btnPickWallpaperVideo).setOnClickListener {
             pickWallpaperLauncher.launch(arrayOf("video/*"))
         }
+
         findViewById<MaterialButton>(R.id.btnPickWallpaperImage).setOnClickListener {
             pickWallpaperLauncher.launch(arrayOf("image/*"))
         }
+
         findViewById<MaterialButton>(R.id.btnGrantMedia).setOnClickListener {
             val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 Manifest.permission.READ_MEDIA_VIDEO
@@ -434,94 +367,31 @@ class MainActivity : AppCompatActivity() {
             if (ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED) {
                 refreshMediaSummary()
                 CastRuntime.notifyMediaChanged()
-                Toast.makeText(this, "相册视频已刷新", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "相册视频已授权并刷新", Toast.LENGTH_SHORT).show()
             } else {
                 mediaPermLauncher.launch(perm)
             }
         }
+
         findViewById<MaterialButton>(R.id.btnPickVideo).setOnClickListener {
             pickVideoLauncher.launch(arrayOf("video/*"))
         }
+
         findViewById<MaterialButton>(R.id.btnOpenPushDialog).setOnClickListener {
             showPushUrlDialog()
         }
     }
 
-    private fun renderSnapshot(snap: RuntimeSnapshot) {
-        val srv = if (snap.serverRunning) "后台常驻中" else "未启动"
-        tvConnectionPill.text = "$srv · ${snap.clientCount} 台"
-
-        val coral = ContextCompat.getColor(this, R.color.status_coral)
-        val green = ContextCompat.getColor(this, R.color.status_green)
-        val mint = ContextCompat.getColor(this, R.color.accent_mint)
-        val darkTxt = ContextCompat.getColor(this, R.color.accent_dark_text)
-        val primaryTxt = ContextCompat.getColor(this, R.color.text_primary)
-
-        when {
-            snap.virtualDisplayActive -> {
-                tvCastStateTitle.text = "后台独立虚拟屏运行中 · Display #${snap.virtualDisplayId}"
-                tvCastStateSub.text = "当前窗口 ${snap.captureWidth}×${snap.captureHeight} · ${snap.config.fps}Hz（手机前台自由使用互不干扰）"
-                btnStartVirtualCast.text = "关闭后台独立虚拟屏"
-                btnStartVirtualCast.backgroundTintList = ColorStateList.valueOf(coral)
-                btnStartVirtualCast.setTextColor(primaryTxt)
-                btnToggleCast.text = "切换为普通主屏镜像"
-            }
-            snap.mirrorActive -> {
-                tvCastStateTitle.text = "主屏实时镜像中 · ${snap.captureWidth}×${snap.captureHeight}"
-                tvCastStateSub.text = "上限 ${snap.config.fps}Hz · 画质 ${snap.config.quality}%（已开启后台保活）"
-                btnStartVirtualCast.text = "切换为后台独立虚拟屏（Shizuku）"
-                btnStartVirtualCast.backgroundTintList = ColorStateList.valueOf(mint)
-                btnStartVirtualCast.setTextColor(darkTxt)
-                btnToggleCast.text = "停止当前投屏"
-            }
-            else -> {
-                tvCastStateTitle.text = "局域网后台服务已常驻（端口 ${snap.port}）"
-                tvCastStateSub.text = "切到后台车机视频/壁纸仍持续播放，点击下方一键开启投屏"
-                btnStartVirtualCast.text = "开启后台独立虚拟屏投屏（推荐）"
-                btnStartVirtualCast.backgroundTintList = ColorStateList.valueOf(mint)
-                btnStartVirtualCast.setTextColor(darkTxt)
-                btnToggleCast.text = "开启普通主屏镜像投屏"
-            }
-        }
-
-        if (snap.shizukuGranted) {
-            tvShizukuBadge.text = "Shizuku 已就绪"
-            tvShizukuBadge.setTextColor(green)
-            btnGrantShizuku.text = "Shizuku 已授权（支持后台独立副屏）"
-            btnGrantShizuku.setTextColor(green)
-        } else if (snap.shizukuAvailable) {
-            tvShizukuBadge.text = "Shizuku 待授权"
-            tvShizukuBadge.setTextColor(mint)
-            btnGrantShizuku.text = "点击授权 Shizuku（解锁后台虚拟屏）"
-            btnGrantShizuku.setTextColor(mint)
-        } else {
-            tvShizukuBadge.text = "Shizuku 未运行"
-            tvShizukuBadge.setTextColor(coral)
-            btnGrantShizuku.text = "如何免 Root 激活 Shizuku 后台副屏"
-            btnGrantShizuku.setTextColor(coral)
-        }
-
-        if (CarTouchAccessibilityService.isEnabled) {
-            btnOpenAccessibility.text = "无障碍触控:已开"
-            btnOpenAccessibility.setTextColor(green)
-        } else {
-            btnOpenAccessibility.text = "无障碍触控:未开"
-            btnOpenAccessibility.setTextColor(coral)
-        }
-
-        syncSpinners(snap.config)
-    }
-
-    private fun showShizukuGuideDialog() {
+    private fun showDlnaGuideDialog() {
         AlertDialog.Builder(this)
-            .setTitle("免 Root 开启后台独立虚拟屏（类似小米互联）")
+            .setTitle("视频软件「TV 投屏」使用说明（免后台冻屏）")
             .setMessage(
-                "由于 Android 系统限制，只有获得 Shell 权限（Shizuku）才能创建独立后台副屏并精准注入触控而不干扰手机前台。\n\n" +
-                    "3 步免 Root 激活（无需电脑）：\n" +
-                    "1. 手机安装并打开「Shizuku」App\n" +
-                    "2. 在手机开发者选项中开启「无线调试」并配对启动 Shizuku\n" +
-                    "3. 回到本软件点击「开启后台独立虚拟屏投屏」并点击允许授权\n\n" +
-                    "提示：即使暂不启用 Shizuku，本软件现已默认开启 DataSync 常驻保活，切后台车机视频/音乐与普通投屏均不会中断。"
+                "本软件内置标准 DLNA (UPnP MediaRenderer) 投屏接收器，无需 Root 或额外插件：\n\n" +
+                    "1. 先在车机浏览器打开上方局域网地址\n" +
+                    "2. 在手机（或同局域网其他手机）打开 B站、腾讯视频、爱奇艺、优酷、芒果TV、抖音、网盘等 App 播放视频\n" +
+                    "3. 点击播放器右上角「TV 投屏」图标，选择「${CastRuntime.settings.dlnaDeviceName}」\n" +
+                    "4. 车机播放器将直接接收并高清播放该视频，此时手机可以切回桌面、开导航或锁屏，画面和声音都不会中断！\n\n" +
+                    "提示：手机端可直接在视频 App 内拖拽进度、暂停/继续或调音量，与车机同步。"
             )
             .setPositiveButton("我知道了", null)
             .show()
@@ -562,6 +432,128 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun requestScreenCaptureConsent() {
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // Explicitly default to full-screen capture on Android 14/15 so switching apps does not freeze single-app capture
+            mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        } else {
+            mpm.createScreenCaptureIntent()
+        }
+        screenCaptureLauncher.launch(intent)
+    }
+
+    private fun renderSnapshot(snap: RuntimeSnapshot) {
+        val serverStatus = if (snap.serverRunning) "后台常驻" else "服务未启动"
+        tvConnectionPill.text = "$serverStatus · ${snap.clientCount} 台车机"
+
+        if (snap.mirrorActive) {
+            tvCastStateTitle.text = "正在投屏 · ${snap.captureWidth}×${snap.captureHeight}"
+            tvCastStateSub.text = "上限 ${snap.config.fps}Hz · 画质 ${snap.config.quality}%（全屏防冻结）"
+            btnToggleCast.text = "停止手机投屏"
+            btnToggleCast.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_coral))
+            btnToggleCast.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+        } else {
+            tvCastStateTitle.text = "局域网投屏待开启"
+            tvCastStateSub.text = "端口 ${snap.port} 已常驻（支持视频 App 直接 TV 投屏）"
+            btnToggleCast.text = "开始手机投屏"
+            btnToggleCast.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.accent_mint))
+            btnToggleCast.setTextColor(ContextCompat.getColor(this, R.color.accent_dark_text))
+        }
+
+        // DLNA TV-Cast Status Strip
+        val green = ContextCompat.getColor(this, R.color.status_green)
+        val coral = ContextCompat.getColor(this, R.color.status_coral)
+        val mint = ContextCompat.getColor(this, R.color.accent_mint)
+        val secondary = ContextCompat.getColor(this, R.color.text_secondary)
+
+        if (snap.dlna.running) {
+            btnToggleDlna.text = "TV投屏:开"
+            btnToggleDlna.setTextColor(green)
+            if (snap.dlna.transportState == "PLAYING" && snap.dlna.currentTitle.isNotBlank()) {
+                tvDlnaTitle.text = "TV投屏播放中：${snap.dlna.currentTitle}"
+                tvDlnaTitle.setTextColor(green)
+                tvDlnaSub.text = "手机切后台或息屏，车机浏览器仍持续高清播放"
+            } else if (snap.dlna.transportState == "PAUSED_PLAYBACK" && snap.dlna.currentTitle.isNotBlank()) {
+                tvDlnaTitle.text = "TV投屏已暂停：${snap.dlna.currentTitle}"
+                tvDlnaTitle.setTextColor(mint)
+                tvDlnaSub.text = "可在手机视频 App 或车机浏览器继续播放"
+            } else {
+                tvDlnaTitle.text = "视频 App「TV 投屏」接收已就绪 (DLNA)"
+                tvDlnaTitle.setTextColor(mint)
+                tvDlnaSub.text = "在 B站/腾讯/爱奇艺/优酷/抖音点 TV 投屏选「${snap.dlna.deviceName}」"
+            }
+        } else {
+            btnToggleDlna.text = "TV投屏:关"
+            btnToggleDlna.setTextColor(coral)
+            tvDlnaTitle.text = "视频 App「TV 投屏」接收已关闭"
+            tvDlnaTitle.setTextColor(secondary)
+            tvDlnaSub.text = "点击右侧开启后，可在 B站 等视频软件中直接投屏到车机"
+        }
+
+        if (snap.touchControlEnabled) {
+            btnOpenAccessibility.text = "触控:已开"
+            btnOpenAccessibility.setTextColor(green)
+        } else {
+            btnOpenAccessibility.text = "触控:未开"
+            btnOpenAccessibility.setTextColor(coral)
+        }
+
+        syncSpinners(snap.config)
+    }
+
+    private fun refreshBatteryStatus() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val ignoring = pm.isIgnoringBatteryOptimizations(packageName)
+        if (ignoring) {
+            btnBatteryKeepAlive.text = "防冻结:已开"
+            btnBatteryKeepAlive.setTextColor(ContextCompat.getColor(this, R.color.status_green))
+        } else {
+            btnBatteryKeepAlive.text = "防冻结:点此开"
+            btnBatteryKeepAlive.setTextColor(ContextCompat.getColor(this, R.color.status_coral))
+        }
+    }
+
+    private fun requestBatteryExemption() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            Toast.makeText(this, "已处于电池优化白名单，后台服务不会被系统冻结", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+                Toast.makeText(this, "请在系统设置 -> 应用省电策略中将本应用设为「无限制」", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun showOpenSourceDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("极屏投屏 Live v2.1.0 · 开源声明")
+            .setMessage(
+                "本软件为免费开源项目，遵循 MIT License 开源协议。\n" +
+                    "GitHub 仓库：https://github.com/a294503168/carlive-cast\n\n" +
+                    "项目特性：\n" +
+                    "• 完全本地局域网运行，零云端服务器、零隐私上传\n" +
+                    "• 内置标准 DLNA/UPnP TV 投屏接收器（支持视频 App 后台/息屏投屏）\n" +
+                    "• 原创模块化座舱与自由拖拽双栏投屏界面\n\n" +
+                    "第三方开源组件致谢：\n" +
+                    "• hls.js (Apache-2.0)\n" +
+                    "• ZXing Core (Apache-2.0)\n" +
+                    "• AndroidX & Material Components (Apache-2.0)\n" +
+                    "• Kotlin & Coroutines (Apache-2.0)"
+            )
+            .setPositiveButton("确定", null)
+            .show()
+    }
+
     private fun syncSpinners(cfg: CastConfig) {
         suppressSpinnerCallbacks = true
         val rIdx = resValues.indexOfFirst { it == cfg.maxSide }.let { if (it >= 0) it else 0 }
@@ -588,21 +580,21 @@ class MainActivity : AppCompatActivity() {
         if (lanList.isEmpty()) {
             selectedUrl = "http://192.168.43.1:$port"
             tvPrimaryUrl.text = "未检测到热点或 Wi-Fi"
-            tvPrimaryLabel.text = "请开启热点或连接车机 Wi-Fi"
+            tvPrimaryLabel.text = "请开启手机热点或连入车机 Wi-Fi 后点击「刷新/切IP」"
             ivQrCode.setImageBitmap(QrCodeGenerator.generate(selectedUrl, 320))
             return
         }
         val addr = lanList[selectedLanIdx]
         selectedUrl = "http://${addr.ip}:$port"
         tvPrimaryUrl.text = selectedUrl
-        val multiHint = if (lanList.size > 1) " (${selectedLanIdx + 1}/${lanList.size})" else ""
+        val multiHint = if (lanList.size > 1) "（${selectedLanIdx + 1}/${lanList.size}，点「刷新/切IP」切换）" else ""
         tvPrimaryLabel.text = "${addr.label}$multiHint"
         ivQrCode.setImageBitmap(QrCodeGenerator.generate(selectedUrl, 320))
     }
 
     private fun refreshMediaSummary() {
         val count = CastRuntime.mediaRepository.listMedia().size
-        tvMediaSummary.text = "已共享 $count 个"
+        tvMediaSummary.text = "共享视频 $count 个"
     }
 
     private fun refreshWallpapersUi() {
@@ -619,13 +611,13 @@ class MainActivity : AppCompatActivity() {
                 chipStrokeColor = ColorStateList.valueOf(ContextCompat.getColor(this@MainActivity, R.color.border_accent))
                 setOnClickListener {
                     CastRuntime.pushWallpaperToCar(item)
-                    Toast.makeText(this@MainActivity, "已切换车机动态壁纸", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "已切换车机动态壁纸：${item.title}", Toast.LENGTH_SHORT).show()
                 }
                 setOnLongClickListener {
                     CastRuntime.settings.removeWallpaperMediaUri(item.uri.toString())
                     refreshWallpapersUi()
                     CastRuntime.notifyMediaChanged()
-                    Toast.makeText(this@MainActivity, "已移除壁纸", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "已移除壁纸：${item.title}", Toast.LENGTH_SHORT).show()
                     true
                 }
             }
@@ -638,11 +630,11 @@ class MainActivity : AppCompatActivity() {
         chipGroupCarLinkApps.removeAllViews()
 
         if (installed.isEmpty()) {
-            tvCarLinkAppsHint.text = "车联快捷拉起（暂未检测到 CarLife+/CarWith/高德）"
+            tvCarLinkAppsHint.text = "车联快捷拉起（暂未检测到 CarLife+/CarWith/高德等应用）"
             return
         }
 
-        tvCarLinkAppsHint.text = "车联与应用拉起（已装 ${installed.size} 个，虚拟屏模式下后台打开）"
+        tvCarLinkAppsHint.text = "车联与导航快捷拉起（已装 ${installed.size} 个，点击启动）"
         installed.forEach { app ->
             val chip = Chip(this).apply {
                 text = app.name
@@ -657,65 +649,14 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
                 setOnClickListener {
-                    if (CastRuntime.virtualDisplay.isRunning) {
-                        val ok = CastRuntime.virtualDisplay.launchApp(app.packageName)
-                        Toast.makeText(
-                            this@MainActivity,
-                            if (ok) "已在后台独立虚拟屏打开「${app.name}」" else "后台打开失败，尝试前台拉起",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        if (!ok) CarLinkLauncher.launchApp(this@MainActivity, app.packageName)
-                    } else {
-                        val (ok, msg) = CarLinkLauncher.launchApp(this@MainActivity, app.packageName)
-                        if (!ok) Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                    val (ok, msg) = CarLinkLauncher.launchApp(this@MainActivity, app.packageName)
+                    if (!ok) {
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                     }
                 }
             }
             chipGroupCarLinkApps.addView(chip)
         }
-    }
-
-    private fun refreshBatteryStatus() {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        val ignoring = pm.isIgnoringBatteryOptimizations(packageName)
-        if (ignoring) {
-            btnBatteryKeepAlive.text = "防冻结:已开"
-            btnBatteryKeepAlive.setTextColor(ContextCompat.getColor(this, R.color.status_green))
-        } else {
-            btnBatteryKeepAlive.text = "防冻结:点此开"
-            btnBatteryKeepAlive.setTextColor(ContextCompat.getColor(this, R.color.status_coral))
-        }
-    }
-
-    private fun requestBatteryExemption() {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        if (pm.isIgnoringBatteryOptimizations(packageName)) {
-            Toast.makeText(this, "已处于电池优化白名单，后台不会被系统冻结", Toast.LENGTH_SHORT).show()
-            return
-        }
-        try {
-            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = Uri.parse("package:$packageName")
-            })
-        } catch (_: Exception) {
-            try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) {}
-        }
-    }
-
-    private fun showOpenSourceDialog() {
-        AlertDialog.Builder(this)
-            .setTitle("极屏投屏 Live v2.0.0 · 开源声明")
-            .setMessage(
-                "本软件为免费开源项目，遵循 MIT License 开源协议。\n" +
-                    "GitHub：https://github.com/a294503168/carlive-cast\n\n" +
-                    "第三方开源组件致谢：\n" +
-                    "• Shizuku API (Apache-2.0)\n" +
-                    "• hls.js (Apache-2.0)\n" +
-                    "• ZXing Core (Apache-2.0)\n" +
-                    "• AndroidX / Material / Kotlin (Apache-2.0)"
-            )
-            .setPositiveButton("确定", null)
-            .show()
     }
 
     private fun copyToClipboard(text: String) {

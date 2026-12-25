@@ -10,12 +10,16 @@ import java.io.DataInputStream
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
+import java.net.URL
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -26,7 +30,7 @@ class LocalCastServer(
     private val settings: CastSettings,
     private val mediaRepository: MediaRepository,
     private val captureEngine: ScreenCaptureEngine,
-    private val virtualDisplay: VirtualDisplayManager,
+    private val dlnaReceiver: DlnaCastReceiver,
     private val onClientCountChanged: (Int) -> Unit,
     private val onConfigChangedFromWeb: (CastConfig) -> Unit
 ) {
@@ -115,18 +119,16 @@ class LocalCastServer(
     }
 
     fun broadcastMeta() {
-        val vdOn = virtualDisplay.isRunning
         val meta = JSONObject().apply {
             put("type", "meta")
             put("phoneName", getPhoneDisplayName())
-            put("mirrorActive", vdOn || captureEngine.isRunning)
-            put("virtualDisplayActive", vdOn)
-            put("shizukuGranted", virtualDisplay.isShizukuGranted())
-            put("touchControlEnabled", vdOn || CarTouchAccessibilityService.isEnabled)
-            put("width", if (vdOn) virtualDisplay.displayWidth else captureEngine.captureWidth)
-            put("height", if (vdOn) virtualDisplay.displayHeight else captureEngine.captureHeight)
+            put("mirrorActive", captureEngine.isRunning)
+            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
+            put("width", captureEngine.captureWidth)
+            put("height", captureEngine.captureHeight)
             put("clients", wsClients.size)
             put("config", settings.config.toJson())
+            put("dlna", dlnaReceiver.getStatusSnapshot().toJson())
         }
         broadcastJson(meta)
     }
@@ -165,11 +167,61 @@ class LocalCastServer(
 
             val qIdx = rawTarget.indexOf('?')
             val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+            val query = if (qIdx >= 0) rawTarget.substring(qIdx + 1) else ""
 
             // Handle CORS preflight
             if (method == "OPTIONS") {
                 sendSimpleResponse(output, 204, "No Content", "text/plain", ByteArray(0))
                 return
+            }
+
+            // UPnP / DLNA GENA event subscription endpoints
+            if (path.startsWith("/dlna/event/") && (method == "SUBSCRIBE" || method == "UNSUBSCRIBE")) {
+                handleDlnaEventSubscription(output, method, headers)
+                return
+            }
+
+            // UPnP / DLNA MediaRenderer XML & SOAP Control endpoints
+            when {
+                path == "/dlna/description.xml" && method == "GET" -> {
+                    sendSimpleResponse(
+                        output, 200, "OK", "text/xml; charset=utf-8",
+                        dlnaReceiver.buildDeviceDescriptionXml().toByteArray(StandardCharsets.UTF_8)
+                    )
+                    return
+                }
+                path == "/dlna/scpd/avtransport.xml" && method == "GET" -> {
+                    sendSimpleResponse(
+                        output, 200, "OK", "text/xml; charset=utf-8",
+                        dlnaReceiver.buildAvTransportScpdXml().toByteArray(StandardCharsets.UTF_8)
+                    )
+                    return
+                }
+                path == "/dlna/scpd/renderingcontrol.xml" && method == "GET" -> {
+                    sendSimpleResponse(
+                        output, 200, "OK", "text/xml; charset=utf-8",
+                        dlnaReceiver.buildRenderingControlScpdXml().toByteArray(StandardCharsets.UTF_8)
+                    )
+                    return
+                }
+                path == "/dlna/scpd/connectionmanager.xml" && method == "GET" -> {
+                    sendSimpleResponse(
+                        output, 200, "OK", "text/xml; charset=utf-8",
+                        dlnaReceiver.buildConnectionManagerScpdXml().toByteArray(StandardCharsets.UTF_8)
+                    )
+                    return
+                }
+                path.startsWith("/dlna/control/") && method == "POST" -> {
+                    val service = path.removePrefix("/dlna/control/")
+                    if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+                        output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                        output.flush()
+                    }
+                    val body = readBody(input, headers)
+                    val soapResp = dlnaReceiver.handleSoapAction(service, headers["soapaction"], body)
+                    sendSoapXmlResponse(output, soapResp.toByteArray(StandardCharsets.UTF_8))
+                    return
+                }
             }
 
             // WebSocket upgrade endpoint for low-latency phone screen frames
@@ -189,22 +241,36 @@ class LocalCastServer(
             // REST API endpoints
             when {
                 path == "/api/status" && method == "GET" -> {
-                    val vdOn = virtualDisplay.isRunning
                     val json = JSONObject().apply {
                         put("phoneName", getPhoneDisplayName())
                         put("port", boundPort)
-                        put("mirrorActive", vdOn || captureEngine.isRunning)
-                        put("virtualDisplayActive", vdOn)
-                        put("shizukuGranted", virtualDisplay.isShizukuGranted())
-                        put("touchControlEnabled", vdOn || CarTouchAccessibilityService.isEnabled)
-                        put("width", if (vdOn) virtualDisplay.displayWidth else captureEngine.captureWidth)
-                        put("height", if (vdOn) virtualDisplay.displayHeight else captureEngine.captureHeight)
+                        put("mirrorActive", captureEngine.isRunning)
+                        put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
+                        put("width", captureEngine.captureWidth)
+                        put("height", captureEngine.captureHeight)
                         put("fps", captureEngine.currentFps)
                         put("clientCount", wsClients.size)
                         put("config", settings.config.toJson())
+                        put("dlna", dlnaReceiver.getStatusSnapshot().toJson())
                         put("addresses", NetworkUtils.toJsonArray(NetworkUtils.discoverLanAddresses()))
                     }
                     sendJson(output, 200, json.toString())
+                }
+
+                path == "/api/dlna/status" && method == "GET" -> {
+                    sendJson(output, 200, dlnaReceiver.getStatusSnapshot().toJson().toString())
+                }
+
+                path == "/api/dlna/toggle" && method == "POST" -> {
+                    val body = readBody(input, headers)
+                    val obj = if (body.isNotBlank()) JSONObject(body) else JSONObject()
+                    val enabled = obj.optBoolean("enabled", !dlnaReceiver.isRunning)
+                    CastRuntime.setDlnaEnabled(enabled)
+                    sendJson(output, 200, dlnaReceiver.getStatusSnapshot().toJson().toString())
+                }
+
+                path == "/api/dlna/media" && (method == "GET" || method == "HEAD") -> {
+                    handleDlnaMediaRelay(socket, output, query, headers["range"], headOnly = (method == "HEAD"))
                 }
 
                 path == "/api/phone/media" && method == "POST" -> {
@@ -223,13 +289,10 @@ class LocalCastServer(
                     val body = readBody(input, headers)
                     val obj = JSONObject(body)
                     val pkg = obj.optString("packageName", "").trim()
-                    val (ok, msg) = when {
-                        pkg.isEmpty() -> Pair(false, "缺少 packageName 参数")
-                        virtualDisplay.isRunning -> {
-                            val launched = virtualDisplay.launchApp(pkg)
-                            Pair(launched, if (launched) "已在后台独立虚拟屏打开应用" else "后台虚拟屏拉起失败，请检查 Shizuku")
-                        }
-                        else -> CarLinkLauncher.launchApp(appContext, pkg)
+                    val (ok, msg) = if (pkg.isEmpty()) {
+                        Pair(false, "缺少 packageName 参数")
+                    } else {
+                        CarLinkLauncher.launchApp(appContext, pkg)
                     }
                     sendJson(output, 200, JSONObject().put("ok", ok).put("message", msg).toString())
                 }
@@ -491,18 +554,16 @@ class LocalCastServer(
         onClientCountChanged(wsClients.size)
 
         // Send initial device metadata immediately
-        val vdOn = virtualDisplay.isRunning
         client.sendText(JSONObject().apply {
             put("type", "meta")
             put("phoneName", getPhoneDisplayName())
-            put("mirrorActive", vdOn || captureEngine.isRunning)
-            put("virtualDisplayActive", vdOn)
-            put("shizukuGranted", virtualDisplay.isShizukuGranted())
-            put("touchControlEnabled", vdOn || CarTouchAccessibilityService.isEnabled)
-            put("width", if (vdOn) virtualDisplay.displayWidth else captureEngine.captureWidth)
-            put("height", if (vdOn) virtualDisplay.displayHeight else captureEngine.captureHeight)
+            put("mirrorActive", captureEngine.isRunning)
+            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
+            put("width", captureEngine.captureWidth)
+            put("height", captureEngine.captureHeight)
             put("clients", wsClients.size)
             put("config", settings.config.toJson())
+            put("dlna", dlnaReceiver.getStatusSnapshot().toJson())
         }.toString())
 
         // Dedicated frame writer task so we drop stale frames smoothly without blocking reader
@@ -575,11 +636,23 @@ class LocalCastServer(
                     val vw = obj.optInt("width", 0)
                     val vh = obj.optInt("height", 0)
                     if (vw >= 200 && vh >= 200) {
-                        if (virtualDisplay.isRunning) {
-                            virtualDisplay.resizeToViewport(vw, vh)
-                        }
                         captureEngine.updateViewportHint(vw, vh)
                     }
+                }
+
+                "dlna_state" -> {
+                    val st = obj.optString("state", "")
+                    val pos = if (obj.has("positionSec")) obj.optInt("positionSec", -1) else null
+                    val dur = if (obj.has("durationSec")) obj.optInt("durationSec", -1) else null
+                    val vol = if (obj.has("volume")) obj.optInt("volume", -1) else null
+                    val muted = if (obj.has("muted")) obj.optBoolean("muted", false) else null
+                    dlnaReceiver.updatePlaybackFromBrowser(
+                        newState = st.takeIf { it.isNotBlank() },
+                        posSec = pos?.takeIf { it >= 0 },
+                        durSec = dur?.takeIf { it >= 0 },
+                        vol = vol?.takeIf { it >= 0 },
+                        isMuted = muted
+                    )
                 }
 
                 "phone_media" -> {
@@ -594,20 +667,16 @@ class LocalCastServer(
                     val y = obj.optDouble("y", -1.0).toFloat()
                     val dur = obj.optLong("duration", 55L)
                     if (x in 0f..1f && y in 0f..1f) {
-                        if (virtualDisplay.isRunning) {
-                            virtualDisplay.performTap(x, y, dur)
+                        val svc = CarTouchAccessibilityService.instance
+                        if (svc != null) {
+                            svc.performTap(x, y, dur)
                         } else {
-                            val svc = CarTouchAccessibilityService.instance
-                            if (svc != null) {
-                                svc.performTap(x, y, dur)
-                            } else {
-                                client.sendText(
-                                    JSONObject()
-                                        .put("type", "touch_notice")
-                                        .put("message", "请先在手机 App 开启 Shizuku 后台虚拟屏或无障碍触控")
-                                        .toString()
-                                )
-                            }
+                            client.sendText(
+                                JSONObject()
+                                    .put("type", "touch_notice")
+                                    .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
+                                    .toString()
+                            )
                         }
                     }
                 }
@@ -626,20 +695,16 @@ class LocalCastServer(
                         }
                         if (pts.size >= 2) {
                             val dur = obj.optLong("duration", 220L)
-                            if (virtualDisplay.isRunning) {
-                                virtualDisplay.performSwipe(pts, dur)
+                            val svc = CarTouchAccessibilityService.instance
+                            if (svc != null) {
+                                svc.performSwipe(pts, dur)
                             } else {
-                                val svc = CarTouchAccessibilityService.instance
-                                if (svc != null) {
-                                    svc.performSwipe(pts, dur)
-                                } else {
-                                    client.sendText(
-                                        JSONObject()
-                                            .put("type", "touch_notice")
-                                            .put("message", "请先在手机 App 开启 Shizuku 后台虚拟屏或无障碍触控")
-                                            .toString()
-                                    )
-                                }
+                                client.sendText(
+                                    JSONObject()
+                                        .put("type", "touch_notice")
+                                        .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
+                                        .toString()
+                                )
                             }
                         }
                     }
@@ -648,20 +713,16 @@ class LocalCastServer(
                 "nav_key" -> {
                     val key = obj.optString("key", "")
                     if (key.isNotEmpty()) {
-                        if (virtualDisplay.isRunning) {
-                            virtualDisplay.performNavKey(key)
+                        val svc = CarTouchAccessibilityService.instance
+                        if (svc != null) {
+                            svc.performNavKey(key)
                         } else {
-                            val svc = CarTouchAccessibilityService.instance
-                            if (svc != null) {
-                                svc.performNavKey(key)
-                            } else {
-                                client.sendText(
-                                    JSONObject()
-                                        .put("type", "touch_notice")
-                                        .put("message", "请先在手机 App 开启 Shizuku 后台虚拟屏或无障碍触控")
-                                        .toString()
-                                )
-                            }
+                            client.sendText(
+                                JSONObject()
+                                    .put("type", "touch_notice")
+                                    .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
+                                    .toString()
+                            )
                         }
                     }
                 }
@@ -669,12 +730,7 @@ class LocalCastServer(
                 "launch_app" -> {
                     val pkg = obj.optString("packageName", "").trim()
                     if (pkg.isNotEmpty()) {
-                        val (ok, msg) = if (virtualDisplay.isRunning) {
-                            val launched = virtualDisplay.launchApp(pkg)
-                            Pair(launched, if (launched) "已在后台独立虚拟屏打开应用" else "后台虚拟屏拉起失败")
-                        } else {
-                            CarLinkLauncher.launchApp(appContext, pkg)
-                        }
+                        val (ok, msg) = CarLinkLauncher.launchApp(appContext, pkg)
                         client.sendText(
                             JSONObject()
                                 .put("type", "launch_result")
@@ -689,22 +745,223 @@ class LocalCastServer(
     }
 
     private fun waitForNextFrame(lastSentId: Long, timeoutMs: Long): FramePacket? {
-        val useVd = virtualDisplay.isRunning
-        val frameRef = if (useVd) virtualDisplay.latestFrame else captureEngine.latestFrame
-        val signal = if (useVd) virtualDisplay.frameSignal else captureEngine.frameSignal
-        val current = frameRef.get()
+        val current = captureEngine.latestFrame.get()
         if (current != null && current.id != lastSentId) return current
-        synchronized(signal) {
-            val afterLock = frameRef.get()
+        synchronized(captureEngine.frameSignal) {
+            val afterLock = captureEngine.latestFrame.get()
             if (afterLock != null && afterLock.id != lastSentId) return afterLock
             try {
-                signal.wait(timeoutMs.coerceAtMost(450L))
+                captureEngine.frameSignal.wait(timeoutMs.coerceAtMost(450L))
             } catch (_: InterruptedException) {
                 return null
             }
         }
-        val next = frameRef.get()
+        val next = captureEngine.latestFrame.get()
         return if (next != null && next.id != lastSentId) next else null
+    }
+
+    // ==================== UPnP GENA Subscription & DLNA Session Media Bridge ====================
+    private fun handleDlnaEventSubscription(
+        output: OutputStream,
+        method: String,
+        headers: Map<String, String>
+    ) {
+        val sid = headers["sid"]?.takeIf { it.isNotBlank() } ?: "uuid:${UUID.randomUUID()}"
+        val resp = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            if (method == "SUBSCRIBE") {
+                append("SID: $sid\r\n")
+                append("TIMEOUT: Second-1800\r\n")
+            }
+            append("SERVER: Android/${Build.VERSION.RELEASE} UPnP/1.0 CarLiveCast/2.1\r\n")
+            append("Content-Length: 0\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(resp.toByteArray(StandardCharsets.US_ASCII))
+        output.flush()
+    }
+
+    private fun parseQueryParams(query: String): Map<String, String> {
+        if (query.isBlank()) return emptyMap()
+        val out = mutableMapOf<String, String>()
+        query.split('&').forEach { pair ->
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                val k = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+                val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                out[k] = v
+            }
+        }
+        return out
+    }
+
+    private fun handleDlnaMediaRelay(
+        socket: Socket,
+        output: OutputStream,
+        query: String,
+        rangeHeader: String?,
+        headOnly: Boolean
+    ) {
+        val params = parseQueryParams(query)
+        val targetUrl = when {
+            params.containsKey("sid") -> {
+                val sid = params["sid"]?.toLongOrNull() ?: -1L
+                dlnaReceiver.getActiveSessionUri(sid)
+            }
+            params.containsKey("seg") -> {
+                val seg = params["seg"] ?: ""
+                dlnaReceiver.resolveAllowedSegment(seg)
+            }
+            else -> null
+        }
+
+        if (targetUrl.isNullOrBlank() || (!targetUrl.startsWith("http://", true) && !targetUrl.startsWith("https://", true))) {
+            sendSimpleResponse(output, 404, "Not Found", "text/plain", "DLNA media session unavailable".toByteArray())
+            return
+        }
+
+        var conn: HttpURLConnection? = null
+        try {
+            socket.soTimeout = 0
+            var current = targetUrl
+            var redirects = 0
+            while (redirects < 6) {
+                val c = (URL(current).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    requestMethod = if (headOnly) "HEAD" else "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 20_000
+                    setRequestProperty("Accept", "*/*")
+                    if (!rangeHeader.isNullOrBlank()) {
+                        setRequestProperty("Range", rangeHeader)
+                    }
+                }
+                val code = c.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = c.getHeaderField("Location")
+                    c.disconnect()
+                    if (loc.isNullOrBlank()) {
+                        sendSimpleResponse(output, 502, "Bad Gateway", "text/plain", ByteArray(0))
+                        return
+                    }
+                    current = URI(current).resolve(loc).toString()
+                    redirects++
+                    continue
+                }
+                conn = c
+                break
+            }
+
+            val upstream = conn ?: run {
+                sendSimpleResponse(output, 502, "Bad Gateway", "text/plain", ByteArray(0))
+                return
+            }
+
+            val statusCode = upstream.responseCode
+            val contentType = upstream.contentType ?: "application/octet-stream"
+            val looksLikeM3u8 = !headOnly && statusCode == 200 && (
+                contentType.contains("mpegurl", ignoreCase = true) ||
+                    current.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+            )
+
+            if (looksLikeM3u8) {
+                val rawText = upstream.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                if (rawText.trimStart().startsWith("#EXTM3U")) {
+                    val rewritten = rewriteHlsPlaylistForLan(rawText, current)
+                    sendSimpleResponse(
+                        output,
+                        200,
+                        "OK",
+                        "application/vnd.apple.mpegurl; charset=utf-8",
+                        rewritten.toByteArray(StandardCharsets.UTF_8)
+                    )
+                    return
+                }
+                sendSimpleResponse(output, 200, "OK", contentType, rawText.toByteArray(StandardCharsets.UTF_8))
+                return
+            }
+
+            val statusText = when (statusCode) {
+                200 -> "OK"
+                206 -> "Partial Content"
+                416 -> "Range Not Satisfiable"
+                else -> "Upstream Response"
+            }
+            val contentLength = upstream.contentLengthLong
+            val contentRange = upstream.getHeaderField("Content-Range")
+            val acceptRanges = upstream.getHeaderField("Accept-Ranges") ?: "bytes"
+
+            val respHeaders = buildString {
+                append("HTTP/1.1 $statusCode $statusText\r\n")
+                append("Content-Type: $contentType\r\n")
+                if (contentLength >= 0) {
+                    append("Content-Length: $contentLength\r\n")
+                }
+                if (!contentRange.isNullOrBlank()) {
+                    append("Content-Range: $contentRange\r\n")
+                }
+                append("Accept-Ranges: $acceptRanges\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Cache-Control: no-store\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(respHeaders.toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
+
+            if (headOnly) return
+
+            val stream = if (statusCode in 200..299) upstream.inputStream else (upstream.errorStream ?: return)
+            stream.use { ins ->
+                val buf = ByteArray(65536)
+                while (running.get() && !socket.isClosed) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                }
+                output.flush()
+            }
+        } catch (_: Throwable) {
+            try {
+                sendSimpleResponse(output, 502, "Bad Gateway", "text/plain", ByteArray(0))
+            } catch (_: Throwable) {}
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun rewriteHlsPlaylistForLan(playlistText: String, baseUrl: String): String {
+        val baseUri = try { URI(baseUrl) } catch (_: Throwable) { null }
+        fun registerUrl(rawRef: String): String {
+            val resolved = try {
+                if (baseUri != null) baseUri.resolve(rawRef.trim()).toString() else rawRef.trim()
+            } catch (_: Throwable) {
+                rawRef.trim()
+            }
+            val digest = MessageDigest.getInstance("SHA-1")
+                .digest(resolved.toByteArray(StandardCharsets.UTF_8))
+                .take(10)
+                .joinToString("") { "%02x".format(it) }
+            dlnaReceiver.registerAllowedSegment(digest, resolved)
+            return "/api/dlna/media?seg=$digest"
+        }
+
+        val uriAttrRegex = Regex("""URI="([^"]+)"""")
+        return playlistText.lineSequence().joinToString("\n") { line ->
+            val trimmed = line.trim()
+            when {
+                trimmed.isEmpty() -> line
+                trimmed.startsWith("#") -> {
+                    if (trimmed.contains("URI=\"")) {
+                        uriAttrRegex.replace(line) { m ->
+                            """URI="${registerUrl(m.groupValues[1])}""""
+                        }
+                    } else {
+                        line
+                    }
+                }
+                else -> registerUrl(trimmed)
+            }
+        }
     }
 
     // ==================== HTTP Helper Methods ====================
@@ -727,6 +984,33 @@ class LocalCastServer(
     }
 
     private fun readBody(input: BufferedInputStream, headers: Map<String, String>): String {
+        val te = headers["transfer-encoding"] ?: ""
+        if (te.contains("chunked", ignoreCase = true)) {
+            val out = ByteArrayOutputStream(2048)
+            while (out.size() < 2_000_000) {
+                val sizeLine = readAsciiLine(input)?.trim()?.substringBefore(';')?.trim() ?: break
+                val chunkSize = sizeLine.toIntOrNull(16) ?: break
+                if (chunkSize <= 0) {
+                    // Consume trailing CRLF / trailers
+                    while (true) {
+                        val trailer = readAsciiLine(input) ?: break
+                        if (trailer.isEmpty()) break
+                    }
+                    break
+                }
+                val buf = ByteArray(chunkSize.coerceAtMost(2_000_000 - out.size()))
+                var offset = 0
+                while (offset < buf.size) {
+                    val n = input.read(buf, offset, buf.size - offset)
+                    if (n <= 0) break
+                    offset += n
+                }
+                out.write(buf, 0, offset)
+                // Consume CRLF after chunk payload
+                readAsciiLine(input)
+            }
+            return out.toString("UTF-8")
+        }
         val len = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 2_000_000) ?: 0
         if (len <= 0) return ""
         val bytes = ByteArray(len)
@@ -737,6 +1021,20 @@ class LocalCastServer(
             offset += n
         }
         return String(bytes, 0, offset, StandardCharsets.UTF_8)
+    }
+
+    private fun sendSoapXmlResponse(output: OutputStream, body: ByteArray) {
+        val headers = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: text/xml; charset=\"utf-8\"\r\n")
+            append("Content-Length: ${body.size}\r\n")
+            append("EXT:\r\n")
+            append("SERVER: Android/${Build.VERSION.RELEASE} UPnP/1.0 CarLiveCast/2.1\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(headers.toByteArray(StandardCharsets.US_ASCII))
+        if (body.isNotEmpty()) output.write(body)
+        output.flush()
     }
 
     private fun sendJson(output: OutputStream, statusCode: Int, json: String) {

@@ -28,8 +28,3 @@ This project bundles or depends on the following open-source libraries, each gov
    - Repository: https://github.com/JetBrains/kotlin & https://github.com/Kotlin/kotlinx.coroutines
    - License: Apache License 2.0
    - Usage: Android application runtime.
-
-5. Shizuku API & Provider
-   - Repository: https://github.com/RikkaApps/Shizuku-API
-   - License: Apache License 2.0
-   - Usage: Optional shell-privileged independent background VirtualDisplay and display-targeted input bridge (no root required).

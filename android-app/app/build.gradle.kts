@@ -11,12 +11,8 @@ android {
         applicationId = "com.carlive.cast"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "2.0.0"
-    }
-
-    buildFeatures {
-        aidl = true
+        versionCode = 7
+        versionName = "2.1.0"
     }
 
     buildTypes {
@@ -46,6 +42,4 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.google.zxing:core:3.5.3")
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
 }

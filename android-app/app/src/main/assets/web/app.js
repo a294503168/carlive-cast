@@ -289,11 +289,16 @@
     wsReconnectTimer: null,
     mirrorConnected: false,
     mirrorActive: false,
-    virtualDisplayActive: false,
     mirrorFrozen: false,
     mirrorFloating: false,
     floatRect: { x: 132, y: 28, w: 420, h: 720 },
     homeMediaTarget: 'car', // 'car' | 'phone'
+    dlnaActive: false,
+    dlnaSessionId: 0,
+    dlnaAutoMuted: false,
+    dlnaLastSyncAt: 0,
+    dlnaHlsFallbackTried: false,
+    dlnaDirectTried: false,
     touchServiceEnabled: false,
     touchInteractive: true,
     carLinkApps: [],
@@ -828,7 +833,7 @@
       state.disconnectDismissed = false;
       el.mirrorStandby.classList.add('hidden');
       el.miniDisconnectPill.classList.add('hidden');
-      updateMirrorStatus('connected', state.virtualDisplayActive ? '后台独立屏' : '投屏中');
+      updateMirrorStatus('connected', '投屏中');
       if (state.autoCollapsedByStop && state.layoutMode === 'player-only') {
         state.autoCollapsedByStop = false;
         setLayoutMode(state.prevLayoutBeforeStop || 'home');
@@ -1013,12 +1018,6 @@
         updateMirrorStatus('connecting', '待手机投屏');
         handleMirrorStoppedOrOffline('手机已停止投屏 · 保持壁纸', false);
       }
-      if (typeof msg.virtualDisplayActive === 'boolean') {
-        state.virtualDisplayActive = msg.virtualDisplayActive;
-        if (state.mirrorActive) {
-          updateMirrorStatus('connected', msg.virtualDisplayActive ? '后台独立屏' : '投屏中');
-        }
-      }
       if (typeof msg.touchControlEnabled === 'boolean') {
         state.touchServiceEnabled = msg.touchControlEnabled;
         updateTouchControlUi();
@@ -1027,6 +1026,34 @@
         state.config = { ...state.config, ...msg.config };
         syncConfigPills();
       }
+      return;
+    }
+
+    if (msg.type === 'dlna_play' && msg.url) {
+      state.dlnaActive = true;
+      state.dlnaSessionId = msg.sessionId || Date.now();
+      state.dlnaHlsFallbackTried = false;
+      state.dlnaDirectTried = false;
+      state.dlnaAutoMuted = false;
+      if (state.layoutMode === 'mirror-only') {
+        setLayoutMode(state.mirrorActive ? 'split' : 'player-only');
+      }
+      showToast(`收到视频软件 TV 投屏：${msg.title || '视频'}`);
+      playTrack({
+        id: `dlna_${state.dlnaSessionId}`,
+        title: msg.title || '视频软件投屏',
+        url: msg.url,
+        directUrl: msg.directUrl || '',
+        sourceLabel: 'TV 投屏',
+        isHls: !!msg.isHls,
+        isDlna: true,
+      });
+      syncDlnaStateToPhone('TRANSITIONING', true);
+      return;
+    }
+
+    if (msg.type === 'dlna_command') {
+      handleDlnaCommand(msg);
       return;
     }
 
@@ -1518,6 +1545,10 @@
     stopWallpaperMediaElements();
 
     state.playerMode = 'wallpaper';
+    if (state.dlnaActive) {
+      state.dlnaActive = false;
+      syncDlnaStateToPhone('STOPPED', true);
+    }
     state.currentTrack = null;
     state.wallpaperMediaId = '';
     localStorage.setItem(STORAGE_KEYS.wallpaperMediaId, '');
@@ -1552,6 +1583,10 @@
     stopWallpaperMediaElements();
 
     state.playerMode = 'wallpaper';
+    if (state.dlnaActive) {
+      state.dlnaActive = false;
+      syncDlnaStateToPhone('STOPPED', true);
+    }
     state.currentTrack = null;
     state.wallpaperMediaId = String(item.id);
     localStorage.setItem(STORAGE_KEYS.wallpaperMediaId, state.wallpaperMediaId);
@@ -1757,10 +1792,96 @@
     });
   }
 
+  function syncDlnaStateToPhone(overrideState = null, force = false) {
+    if (!state.dlnaActive && overrideState !== 'STOPPED') return;
+    const now = Date.now();
+    if (!force && now - state.dlnaLastSyncAt < 950) return;
+    state.dlnaLastSyncAt = now;
+    const v = el.mediaVideo;
+    const transportState = overrideState || (v.paused ? 'PAUSED_PLAYBACK' : 'PLAYING');
+    const pos = Number.isFinite(v.currentTime) ? Math.max(0, Math.floor(v.currentTime)) : 0;
+    const dur = Number.isFinite(v.duration) && v.duration !== Infinity ? Math.max(0, Math.floor(v.duration)) : 0;
+    const vol = Math.round((Number.isFinite(v.volume) ? v.volume : 0.85) * 100);
+    sendWsCommand({
+      type: 'dlna_state',
+      state: transportState,
+      positionSec: pos,
+      durationSec: dur,
+      volume: vol,
+      muted: !!v.muted,
+    });
+  }
+
+  function safeStartVideoPlay(isDlna) {
+    const v = el.mediaVideo;
+    const p = v.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch((err) => {
+        if (err && err.name === 'NotAllowedError' && !v.muted) {
+          v.muted = true;
+          state.dlnaAutoMuted = true;
+          el.btnMute.textContent = '🔇';
+          v.play().catch(() => {});
+          showToast(
+            isDlna ? 'TV 投屏已开始（点击画面任意处恢复声音）' : '视频已静音起播（点击画面恢复声音）',
+            3600
+          );
+        }
+      });
+    }
+  }
+
+  function handleDlnaCommand(msg) {
+    const v = el.mediaVideo;
+    switch (msg.action) {
+      case 'play':
+        if (state.playerMode === 'video') {
+          safeStartVideoPlay(true);
+          syncDlnaStateToPhone('PLAYING', true);
+        }
+        break;
+      case 'pause':
+        if (state.playerMode === 'video') {
+          v.pause();
+          syncDlnaStateToPhone('PAUSED_PLAYBACK', true);
+        }
+        break;
+      case 'stop':
+        state.dlnaActive = false;
+        enterWallpaperMode(state.wallpaperId);
+        syncDlnaStateToPhone('STOPPED', true);
+        showToast('手机端已退出 TV 投屏，已切回动态壁纸');
+        break;
+      case 'seek':
+        if (state.playerMode === 'video' && typeof msg.positionSec === 'number') {
+          v.currentTime = Math.max(0, msg.positionSec);
+          syncDlnaStateToPhone(null, true);
+        }
+        break;
+      case 'volume':
+        if (typeof msg.volume === 'number') {
+          const val = Math.max(0, Math.min(1, msg.volume / 100));
+          v.volume = val;
+          v.muted = val === 0;
+          el.volumeSlider.value = String(val);
+          el.btnMute.textContent = v.muted ? '🔇' : '🔊';
+          localStorage.setItem(STORAGE_KEYS.volume, String(val));
+          syncDlnaStateToPhone(null, true);
+        }
+        break;
+      case 'mute':
+        v.muted = !!msg.muted;
+        el.btnMute.textContent = v.muted ? '🔇' : '🔊';
+        syncDlnaStateToPhone(null, true);
+        break;
+    }
+  }
+
   function playTrack(track, listType = null, index = -1) {
     if (!track || !track.url) return;
     stopWallpaperMediaElements();
     state.playerMode = 'video';
+    state.dlnaActive = !!track.isDlna;
     state.currentTrack = track;
     if (listType) state.currentListType = listType;
     if (index >= 0) state.currentIndex = index;
@@ -1780,7 +1901,7 @@
 
     destroyHls();
     const url = track.url;
-    const isHls = /\.m3u8(\?.*)?$/i.test(url) || track.isHls;
+    const isHls = /\.m3u8(\?.*)?$/i.test(url) || !!track.isHls;
 
     if (isHls && window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
@@ -1792,10 +1913,15 @@
       hls.loadSource(url);
       hls.attachMedia(el.mediaVideo);
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-        el.mediaVideo.play().catch(() => {});
+        safeStartVideoPlay(!!track.isDlna);
       });
       hls.on(window.Hls.Events.ERROR, (_, data) => {
         if (data.fatal) {
+          if (track.isDlna && track.directUrl && !state.dlnaDirectTried) {
+            state.dlnaDirectTried = true;
+            playTrack({ ...track, url: track.directUrl, isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl) });
+            return;
+          }
           el.playerLoader.classList.add('hidden');
           showPlayerError('直播流加载失败', `无法播放该 M3U8 流（${data.details || '网络或跨域限制'}）。`);
         }
@@ -1803,7 +1929,7 @@
     } else {
       el.mediaVideo.src = url;
       el.mediaVideo.load();
-      el.mediaVideo.play().catch(() => {});
+      safeStartVideoPlay(!!track.isDlna);
     }
 
     el.mediaVideo.playbackRate = state.speeds[state.speedIdx];
@@ -1848,6 +1974,7 @@
       el.playerErrorOverlay.classList.add('hidden');
       el.btnPlayPause.textContent = '❚❚';
       if (el.btnHomePlayPause) el.btnHomePlayPause.textContent = '❚❚';
+      syncDlnaStateToPhone('PLAYING', true);
     });
 
     v.addEventListener('waiting', () => {
@@ -1857,6 +1984,7 @@
     v.addEventListener('pause', () => {
       el.btnPlayPause.textContent = '▶';
       if (el.btnHomePlayPause) el.btnHomePlayPause.textContent = '▶';
+      syncDlnaStateToPhone('PAUSED_PLAYBACK', true);
     });
 
     v.addEventListener('loadedmetadata', () => {
@@ -1866,6 +1994,7 @@
       if (!isLive) {
         el.timeTotal.textContent = formatTime(v.duration);
       }
+      syncDlnaStateToPhone(null, true);
     });
 
     v.addEventListener('timeupdate', () => {
@@ -1874,9 +2003,22 @@
       if (Number.isFinite(v.duration) && v.duration > 0) {
         el.seekSlider.value = String(Math.round((v.currentTime / v.duration) * 1000));
       }
+      syncDlnaStateToPhone(null, false);
+    });
+
+    v.addEventListener('seeked', () => {
+      syncDlnaStateToPhone(null, true);
+    });
+
+    v.addEventListener('volumechange', () => {
+      syncDlnaStateToPhone(null, true);
     });
 
     v.addEventListener('ended', () => {
+      if (state.dlnaActive) {
+        syncDlnaStateToPhone('STOPPED', true);
+        return;
+      }
       if (state.loopMode === 'single') {
         v.currentTime = 0;
         v.play().catch(() => {});
@@ -1887,8 +2029,32 @@
 
     v.addEventListener('error', () => {
       if (state.playerMode !== 'video') return;
+      const track = state.currentTrack;
+      if (track && track.isDlna) {
+        if (!state.dlnaHlsFallbackTried && !track.isHls && window.Hls && window.Hls.isSupported()) {
+          state.dlnaHlsFallbackTried = true;
+          playTrack({ ...track, isHls: true });
+          return;
+        }
+        if (track.directUrl && !state.dlnaDirectTried) {
+          state.dlnaDirectTried = true;
+          playTrack({ ...track, url: track.directUrl, isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl) });
+          return;
+        }
+      }
       el.playerLoader.classList.add('hidden');
       showPlayerError('无法播放当前视频', '请确认视频编码（推荐使用 H.264/AAC MP4 或 M3U8）及网络连接正常。');
+    });
+
+    // Click anywhere on player viewport to unmute if browser autoplay policy muted DLNA video
+    el.playerViewport.addEventListener('click', () => {
+      if (state.dlnaAutoMuted && state.playerMode === 'video' && v.muted) {
+        v.muted = false;
+        state.dlnaAutoMuted = false;
+        el.btnMute.textContent = '🔊';
+        showToast('已恢复声音');
+        syncDlnaStateToPhone(null, true);
+      }
     });
 
     el.seekSlider.addEventListener('input', () => {

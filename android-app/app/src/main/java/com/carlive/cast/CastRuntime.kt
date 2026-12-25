@@ -8,15 +8,12 @@ data class RuntimeSnapshot(
     val serverRunning: Boolean,
     val port: Int,
     val mirrorActive: Boolean,
-    val virtualDisplayActive: Boolean,
-    val virtualDisplayId: Int,
-    val shizukuAvailable: Boolean,
-    val shizukuGranted: Boolean,
     val touchControlEnabled: Boolean,
     val clientCount: Int,
     val captureWidth: Int,
     val captureHeight: Int,
-    val config: CastConfig
+    val config: CastConfig,
+    val dlna: DlnaStatusSnapshot
 )
 
 object CastRuntime {
@@ -27,7 +24,7 @@ object CastRuntime {
         private set
     lateinit var captureEngine: ScreenCaptureEngine
         private set
-    lateinit var virtualDisplay: VirtualDisplayManager
+    lateinit var dlnaReceiver: DlnaCastReceiver
         private set
     lateinit var server: LocalCastServer
         private set
@@ -55,8 +52,33 @@ object CastRuntime {
                 notifyListeners()
             }
         )
-        virtualDisplay = VirtualDisplayManager(
+        dlnaReceiver = DlnaCastReceiver(
             context = appCtx,
+            settings = settings,
+            onPlayRequested = { sessionId, title, rawUri, isHls ->
+                if (::server.isInitialized && server.isRunning) {
+                    server.broadcastJson(JSONObject().apply {
+                        put("type", "dlna_play")
+                        put("sessionId", sessionId)
+                        put("title", title)
+                        put("url", "/api/dlna/media?sid=$sessionId")
+                        put("directUrl", rawUri)
+                        put("isHls", isHls)
+                    })
+                }
+                notifyListeners()
+            },
+            onControlCommand = { action, posSec, vol, muted ->
+                if (::server.isInitialized && server.isRunning) {
+                    server.broadcastJson(JSONObject().apply {
+                        put("type", "dlna_command")
+                        put("action", action)
+                        if (posSec != null) put("positionSec", posSec)
+                        if (vol != null) put("volume", vol)
+                        if (muted != null) put("muted", muted)
+                    })
+                }
+            },
             onStateChanged = {
                 if (::server.isInitialized && server.isRunning) {
                     server.broadcastMeta()
@@ -69,7 +91,7 @@ object CastRuntime {
             settings = settings,
             mediaRepository = mediaRepository,
             captureEngine = captureEngine,
-            virtualDisplay = virtualDisplay,
+            dlnaReceiver = dlnaReceiver,
             onClientCountChanged = { notifyListeners() },
             onConfigChangedFromWeb = { notifyListeners() }
         )
@@ -78,22 +100,11 @@ object CastRuntime {
 
     fun isAnyCastActive(): Boolean {
         if (!initialized) return false
-        return virtualDisplay.isRunning || captureEngine.isRunning
-    }
-
-    fun activeWidth(): Int {
-        if (!initialized) return 720
-        return if (virtualDisplay.isRunning) virtualDisplay.displayWidth else captureEngine.captureWidth
-    }
-
-    fun activeHeight(): Int {
-        if (!initialized) return 1600
-        return if (virtualDisplay.isRunning) virtualDisplay.displayHeight else captureEngine.captureHeight
+        return captureEngine.isRunning
     }
 
     fun stopAnyCasting() {
         if (!initialized) return
-        virtualDisplay.stop()
         captureEngine.stop()
         notifyListeners()
     }
@@ -101,6 +112,9 @@ object CastRuntime {
     fun ensureServerStarted(context: Context): Boolean {
         init(context)
         val ok = if (!server.isRunning) server.start(settings.port) else true
+        if (ok && settings.dlnaEnabled && !dlnaReceiver.isRunning) {
+            dlnaReceiver.start(server.boundPort)
+        }
         notifyListeners()
         return ok
     }
@@ -108,36 +122,36 @@ object CastRuntime {
     fun restartServer(port: Int): Boolean {
         settings.port = port
         val ok = server.start(port)
+        if (ok) {
+            if (settings.dlnaEnabled) {
+                if (dlnaReceiver.isRunning) dlnaReceiver.updatePort(port) else dlnaReceiver.start(port)
+            }
+        }
         notifyListeners()
         return ok
     }
 
-    fun updateConfig(config: CastConfig) {
-        settings.config = config
-        captureEngine.updateConfig(config)
-        virtualDisplay.updateConfig(config)
+    fun setDlnaEnabled(enabled: Boolean) {
+        if (!initialized) return
+        settings.dlnaEnabled = enabled
+        if (enabled) {
+            dlnaReceiver.start(server.boundPort)
+        } else {
+            dlnaReceiver.stop()
+        }
         if (server.isRunning) {
             server.broadcastMeta()
         }
         notifyListeners()
     }
 
-    fun startVirtualDisplayCast(
-        context: Context,
-        width: Int = 720,
-        height: Int = 1280,
-        dpi: Int = 300,
-        initialPackage: String? = null,
-        onResult: (Boolean, String) -> Unit
-    ) {
-        init(context)
-        captureEngine.stop()
-        CastForegroundService.ensureKeepAlive(context)
-        virtualDisplay.start(width, height, dpi, settings.config, initialPackage) { ok, msg ->
-            if (ok) CastForegroundService.ensureKeepAlive(context)
-            notifyListeners()
-            onResult(ok, msg)
+    fun updateConfig(config: CastConfig) {
+        settings.config = config
+        captureEngine.updateConfig(config)
+        if (server.isRunning) {
+            server.broadcastMeta()
         }
+        notifyListeners()
     }
 
     fun pushUrlToCarPlayer(title: String, url: String, saveToPlaylist: Boolean = true) {
@@ -195,20 +209,16 @@ object CastRuntime {
     }
 
     fun currentSnapshot(): RuntimeSnapshot {
-        val vdActive = virtualDisplay.isRunning
         return RuntimeSnapshot(
             serverRunning = server.isRunning,
             port = server.boundPort,
-            mirrorActive = vdActive || captureEngine.isRunning,
-            virtualDisplayActive = vdActive,
-            virtualDisplayId = virtualDisplay.virtualDisplayId,
-            shizukuAvailable = virtualDisplay.isShizukuAvailable(),
-            shizukuGranted = virtualDisplay.isShizukuGranted(),
-            touchControlEnabled = vdActive || CarTouchAccessibilityService.isEnabled,
+            mirrorActive = captureEngine.isRunning,
+            touchControlEnabled = CarTouchAccessibilityService.isEnabled,
             clientCount = server.connectedClientCount,
-            captureWidth = activeWidth(),
-            captureHeight = activeHeight(),
-            config = settings.config
+            captureWidth = captureEngine.captureWidth,
+            captureHeight = captureEngine.captureHeight,
+            config = settings.config,
+            dlna = dlnaReceiver.getStatusSnapshot()
         )
     }
 
