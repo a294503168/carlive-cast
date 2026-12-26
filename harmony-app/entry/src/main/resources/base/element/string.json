@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "极屏投屏 Live 鸿蒙原生车机局域网投屏与 DLNA 视频直推模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "极屏投屏 Live 主界面与后台保活服务"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "极屏投屏"
+    }
+  ]
+}

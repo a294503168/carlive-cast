@@ -2,9 +2,10 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2dd4bf.svg)](LICENSE)
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-38bdf8.svg)
+![HarmonyOS NEXT](https://img.shields.io/badge/HarmonyOS%20NEXT-5.0%2B%20(API%2012%2B)-0ea5e9.svg)
 ![LAN Only](https://img.shields.io/badge/Network-100%25%20Local%20LAN-10b981.svg)
 
-一款**免费开源、100% 纯局域网运行**的车载浏览器手机投屏与模块化座舱主页软件。手机安装原生 Android App，车机端**无需安装任何软件**，打开车载浏览器即可使用。
+一款**免费开源、100% 纯局域网运行**的车载浏览器手机投屏与模块化座舱主页软件，同时提供 **Android 原生版（含 HarmonyOS 3/4 兼容）** 与 **HarmonyOS NEXT（纯血鸿蒙 5.0+ API 12+ ArkTS + C++ NAPI）原生版**。车机端**无需安装任何软件**，打开车载浏览器即可使用。
 
 ---
 
@@ -38,20 +39,31 @@
 carlive-cast/
 ├── LICENSE                                      # MIT 开源协议
 ├── NOTICE                                       # 第三方开源组件声明
-├── android-app/                                 # 原生 Android (Kotlin, API 26-35) 工程
+├── android-app/                                 # 原生 Android (Kotlin, API 26-35，亦兼容 HarmonyOS 3/4) 工程
 │   └── app/src/main/
 │       ├── assets/web/                          # 内置车机浏览器端离线网页（HTML/CSS/JS/SW/hls.min.js）
 │       └── java/com/carlive/cast/
-│           ├── MainActivity.kt                  # 一屏直览手机端主界面（下拉参数/TV投屏/动态壁纸/防冻结/开源声明）
-│           ├── DlnaCastReceiver.kt              # 零依赖标准 UPnP/DLNA MediaRenderer 接收端（支持视频App TV投屏）
+│           ├── MainActivity.kt                  # 一屏直览手机端主界面（下拉参数/视频直推/动态壁纸/防冻结/开源声明）
+│           ├── DlnaCastReceiver.kt              # 零依赖标准 UPnP/DLNA MediaRenderer 接收端（支持视频App直推）
 │           ├── CastForegroundService.kt         # mediaProjection|dataSync 双前台常驻保活服务
 │           ├── PhoneMediaController.kt          # 手机后台音乐媒体键控制桥接
 │           ├── ScreenCaptureEngine.kt           # 抗冻结高帧率截屏与编码端自适应视口分辨率引擎
 │           ├── LocalCastServer.kt               # 零外部依赖 HTTP/1.1 + RFC6455 WebSocket + DLNA SOAP + Range 服务器
 │           ├── CarTouchAccessibilityService.kt  # 车机反向触控无障碍服务
-│           ├── CarLinkLauncher.kt               # 各手机平台车联与导航应用检测启动器
+│           ├── CarLinkLauncher.kt               # 各手机平台车联（含小米 CarWith 动态入口）与导航应用启动器
 │           ├── MediaRepository.kt               # 手机视频与动态壁纸索引及缩略图缓存
 │           └── NetworkUtils.kt                  # 热点 / Wi-Fi / USB 双向局域网地址识别
+├── harmony-app/                                 # 原生 HarmonyOS NEXT (5.0+ API 12+, Stage 模型, ArkTS + C++ NAPI) 工程
+│   └── entry/src/main/
+│       ├── cpp/screen_capture_napi.cpp          # OH_AVScreenCapture + OH_PixelmapNative + OH_ImagePackerNative 硬件编码
+│       ├── ets/
+│       │   ├── service/LocalCastServer.ets      # 纯 ArkTS HTTP/1.1 + WebSocket + MJPEG + HTTP 206 + DLNA SOAP
+│       │   ├── service/DlnaCastReceiver.ets     # 纯 ArkTS UPnP/DLNA 接收端（优先直连，手机断联续播）
+│       │   ├── service/BackgroundKeepAlive.ets  # DATA_TRANSFER 后台长时任务保活
+│       │   └── pages/Index.ets                  # 4 卡片紧凑 ArkUI 原生界面（内置 QRCode、60Hz、HiCar/花瓣地图拉起）
+│       └── resources/rawfile/web/               # 与 Android 共用的车机端完整网页
+├── scripts/
+│   └── sync-web-assets.ps1                      # 车机网页端资产同步脚本（Android -> HarmonyOS）
 └── web-dev/
     └── preview-server.mjs                       # 电脑端预览调试服务（Node.js 零依赖仿真）
 ```
@@ -60,12 +72,17 @@ carlive-cast/
 
 ## 快速编译与使用
 
-### 1. 编译 Android APK（需要 JDK 17 + Android SDK 35）
+### 1. 编译 Android APK（需要 JDK 17 + Android SDK 35，亦兼容 HarmonyOS 3/4）
 ```powershell
 cd android-app
 .\gradlew.bat :app:assembleDebug
 ```
 产物位于：`android-app/app/build/outputs/apk/debug/app-debug.apk`
+
+### 2. 编译 HarmonyOS NEXT HAP（纯血鸿蒙 5.0+，需要 DevEco Studio 5.0+ / API 12+ SDK）
+1. 用 **DevEco Studio 5.0+** 打开 `harmony-app/` 目录；
+2. 在 `File -> Project Structure -> Signing Configs` 勾选自动签名并连接鸿蒙手机；
+3. 点击运行（Run `entry`）或 `Build -> Build Hap(s)`，详见 [harmony-app/README.md](harmony-app/README.md)。
 
 ### 2. 手机与车机连接步骤
 1. 安装 APK 并打开「**极屏投屏**」。

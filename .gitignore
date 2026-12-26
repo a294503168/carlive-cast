@@ -8,6 +8,16 @@ android-app/.idea/
 *.keystore
 *.jks
 
+# HarmonyOS NEXT / DevEco Studio / Hvigor outputs
+harmony-app/.hvigor/
+harmony-app/.idea/
+harmony-app/oh_modules/
+harmony-app/local.properties
+harmony-app/entry/oh_modules/
+harmony-app/entry/build/
+harmony-app/entry/.cxx/
+harmony-app/build/
+
 # Node dev dependencies
 web-dev/node_modules/
 web-dev/package-lock.json

@@ -1,0 +1,6 @@
+{
+  "name": "libcarlive_capture.so",
+  "types": "./index.d.ts",
+  "version": "2.2.2",
+  "description": "HarmonyOS NEXT Native OH_AVScreenCapture + JPEG Encoder NAPI module"
+}
