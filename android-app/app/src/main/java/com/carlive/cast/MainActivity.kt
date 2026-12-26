@@ -532,14 +532,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun showOpenSourceDialog() {
         AlertDialog.Builder(this)
-            .setTitle("极屏投屏 Live v2.2.2 · 开源声明")
+            .setTitle("极屏投屏 Live v2.3.0 · 开源声明")
             .setMessage(
                 "本软件为免费开源项目，遵循 MIT License 开源协议。\n" +
                     "GitHub 仓库：https://github.com/a294503168/carlive-cast\n\n" +
                     "项目特性：\n" +
                     "• 完全本地局域网运行，零云端服务器、零隐私上传\n" +
-                    "• 清晰区分「屏幕镜像」与「视频直推 (DLNA)」，支持多手机接力与断联续播\n" +
-                    "• 保留系统单应用/整屏镜像选择、原创模块化座舱与自由浮窗缩放\n\n" +
+                    "• 清晰区分「屏幕镜像」与「视频直推 (DLNA)」，手机断联视频独立续播\n" +
+                    "• 独立壁纸模式（按时间自动调亮/降亮遮罩/时钟大小可调）、投屏按键自动隐藏与二级菜单\n\n" +
                     "第三方开源组件致谢：\n" +
                     "• hls.js (Apache-2.0)\n" +
                     "• ZXing Core (Apache-2.0)\n" +

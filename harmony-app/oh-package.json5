@@ -1,8 +1,0 @@
-{
-  "modelVersion": "5.0.0",
-  "description": "极屏投屏 Live (CarLive Cast) - HarmonyOS NEXT 原生鸿蒙版",
-  "dependencies": {},
-  "devDependencies": {
-    "@ohos/hypium": "1.0.19"
-  }
-}
