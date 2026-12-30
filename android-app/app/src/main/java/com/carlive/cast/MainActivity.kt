@@ -31,6 +31,7 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
+import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
 
@@ -43,7 +44,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnToggleCast: MaterialButton
     private lateinit var btnToggleBgCast: MaterialButton
     private lateinit var tvBgCastHint: TextView
-    private lateinit var btnPairWirelessAdb: MaterialButton
+    private lateinit var btnShizukuAuth: MaterialButton
     private lateinit var ivQrCode: ImageView
     private lateinit var tvPrimaryLabel: TextView
     private lateinit var tvPrimaryUrl: TextView
@@ -144,6 +145,28 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread { renderSnapshot(snap) }
     }
 
+    private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
+        runOnUiThread { CastRuntime.notifyListeners() }
+    }
+
+    private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
+        runOnUiThread { CastRuntime.notifyListeners() }
+    }
+
+    private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        runOnUiThread {
+            if (requestCode == REQ_SHIZUKU_PERM) {
+                val granted = grantResult == PackageManager.PERMISSION_GRANTED
+                Toast.makeText(
+                    this,
+                    if (granted) "Shizuku 授权成功！现在可一键开启后台虚拟屏流转" else "未授予 Shizuku 权限",
+                    Toast.LENGTH_SHORT
+                ).show()
+                CastRuntime.notifyListeners()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -176,6 +199,11 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         CarLinkLauncher.attachForegroundActivity(this)
         CastRuntime.addListener(runtimeListener)
+        try {
+            Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
+            Shizuku.addBinderDeadListener(shizukuBinderDeadListener)
+            Shizuku.addRequestPermissionResultListener(shizukuPermListener)
+        } catch (_: Throwable) {}
         refreshNetworkAddresses()
         refreshMediaSummary()
         refreshWallpapersUi()
@@ -187,6 +215,11 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         CarLinkLauncher.attachForegroundActivity(null)
         CastRuntime.removeListener(runtimeListener)
+        try {
+            Shizuku.removeBinderReceivedListener(shizukuBinderReceivedListener)
+            Shizuku.removeBinderDeadListener(shizukuBinderDeadListener)
+            Shizuku.removeRequestPermissionResultListener(shizukuPermListener)
+        } catch (_: Throwable) {}
         super.onStop()
     }
 
@@ -200,7 +233,7 @@ class MainActivity : AppCompatActivity() {
         btnToggleCast = findViewById(R.id.btnToggleCast)
         btnToggleBgCast = findViewById(R.id.btnToggleBgCast)
         tvBgCastHint = findViewById(R.id.tvBgCastHint)
-        btnPairWirelessAdb = findViewById(R.id.btnPairWirelessAdb)
+        btnShizukuAuth = findViewById(R.id.btnShizukuAuth)
         ivQrCode = findViewById(R.id.ivQrCode)
         tvPrimaryLabel = findViewById(R.id.tvPrimaryLabel)
         tvPrimaryUrl = findViewById(R.id.tvPrimaryUrl)
@@ -304,8 +337,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        btnPairWirelessAdb.setOnClickListener {
-            showWirelessAdbPairDialog()
+        btnShizukuAuth.setOnClickListener {
+            handleShizukuAuthClick()
         }
 
         btnToggleDlna.setOnClickListener {
@@ -437,16 +470,50 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun handleShizukuAuthClick() {
+        val vd = CastRuntime.bgVirtualDisplay
+        if (!vd.isShizukuInstalled()) {
+            AlertDialog.Builder(this)
+                .setTitle("安装并启动 Shizuku")
+                .setMessage(
+                    "后台虚拟屏流转使用官方 Shizuku 授权（免 Root、免开 5555 端口、安全可靠）：\n\n" +
+                        "1. 安装 Shizuku（https://shizuku.rikka.app/download/）\n" +
+                        "2. 打开 Shizuku 并通过本机「无线调试」启动服务\n" +
+                        "3. 返回极屏投屏点「授权 Shizuku」并点「始终允许」即可！"
+                )
+                .setPositiveButton("打开官网下载") { _, _ ->
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/")))
+                    } catch (_: Exception) {}
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
+        if (!vd.isShizukuRunning()) {
+            Toast.makeText(this, "请先在 Shizuku 中点击「启动」激活服务", Toast.LENGTH_LONG).show()
+            vd.openShizukuApp(this)
+            return
+        }
+        val (_, msg) = vd.requestShizukuPermission(REQ_SHIZUKU_PERM)
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
     private fun showBgCastAppPickerDialog() {
+        val vd = CastRuntime.bgVirtualDisplay
+        if (!vd.hasShizukuPermission()) {
+            handleShizukuAuthClick()
+            return
+        }
         val installed = CarLinkLauncher.scanApps(this).filter { it.installed && it.id != "carwith" }
         val labels = installed.map { "${it.name}（后台独立运行）" }.toMutableList()
         labels.add("仅启动空白后台虚拟屏（随后在车机选应用）")
 
         AlertDialog.Builder(this)
-            .setTitle("选择要后台流转的应用（易控虚拟屏模式）")
+            .setTitle("选择要后台流转的应用（Shizuku 虚拟屏）")
             .setItems(labels.toTypedArray()) { _, which ->
                 val targetApp = installed.getOrNull(which)
-                Toast.makeText(this, "正在通过本机安全通道启动后台虚拟屏…", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "正在通过 Shizuku 启动后台虚拟屏…", Toast.LENGTH_SHORT).show()
                 Thread {
                     val (ok, msg) = CastRuntime.startBgVirtualDisplay(
                         context = this,
@@ -455,139 +522,28 @@ class MainActivity : AppCompatActivity() {
                     )
                     runOnUiThread {
                         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                        if (!ok && (msg.contains("配对") || msg.contains("无线调试"))) {
-                            showWirelessAdbPairDialog()
+                        if (!ok && msg.contains("Shizuku")) {
+                            handleShizukuAuthClick()
                         }
                     }
                 }.start()
             }
-            .setNeutralButton("配对无线调试") { _, _ -> showWirelessAdbPairDialog() }
+            .setNeutralButton("打开 Shizuku") { _, _ -> vd.openShizukuApp(this) }
             .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun showWirelessAdbPairDialog() {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(4))
-        }
-        val tvInfo = TextView(this).apply {
-            text = "安全后台虚拟屏（借鉴易控车机版，零 Root / 不开 5555 局域网端口）：\n" +
-                "1. 打开「开发者选项 → 无线调试」；\n" +
-                "2. 点「使用配对码配对设备」，分屏查看 5 位配对端口与 6 位配对码；\n" +
-                "3. 仅连本机 127.0.0.1 启动受限虚拟屏进程后立即断开 ADB，无任意 Shell 接口。"
-            textSize = 12f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
-        }
-        val etPairPort = EditText(this).apply {
-            hint = "配对端口（如 37123，可点自动探测）"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setSingleLine(true)
-        }
-        val etPairCode = EditText(this).apply {
-            hint = "6 位无线调试配对码"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setSingleLine(true)
-        }
-        val etConnectPort = EditText(this).apply {
-            hint = "无线调试连接端口（留空则自动探测）"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setSingleLine(true)
-            val savedPort = CastRuntime.settings.adbConnectPort
-            if (savedPort in 1024..65535) setText(savedPort.toString())
-        }
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(6), 0, 0)
-        }
-        val btnOpenDev = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "打开开发者选项"
-            textSize = 11.5f
-            setOnClickListener {
-                try {
-                    startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                } catch (_: Exception) {
-                    try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) {}
-                }
-            }
-        }
-        val btnAutoDetect = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "自动探测端口"
-            textSize = 11.5f
-            setOnClickListener {
-                Toast.makeText(this@MainActivity, "正在探测本机无线调试端口…", Toast.LENGTH_SHORT).show()
-                Thread {
-                    val pPort = CastRuntime.bgVirtualDisplay.discoverPairingPort()
-                    val cPort = CastRuntime.bgVirtualDisplay.discoverConnectPort()
-                    runOnUiThread {
-                        if (pPort in 1024..65535) etPairPort.setText(pPort.toString())
-                        if (cPort in 1024..65535) etConnectPort.setText(cPort.toString())
-                        val summary = buildString {
-                            append(if (pPort > 0) "配对端口 $pPort" else "未发现配对端口")
-                            append(" · ")
-                            append(if (cPort > 0) "连接端口 $cPort" else "未发现连接端口")
-                        }
-                        Toast.makeText(this@MainActivity, summary, Toast.LENGTH_SHORT).show()
-                    }
-                }.start()
-            }
-        }
-        row.addView(btnOpenDev)
-        row.addView(btnAutoDetect)
-
-        box.addView(tvInfo)
-        box.addView(etPairPort)
-        box.addView(etPairCode)
-        box.addView(etConnectPort)
-        box.addView(row)
-
-        AlertDialog.Builder(this)
-            .setTitle("本机安全无线调试配对（仅 127.0.0.1）")
-            .setView(box)
-            .setPositiveButton("立即配对") { _, _ ->
-                val cPort = etConnectPort.text.toString().trim().toIntOrNull() ?: 0
-                CastRuntime.settings.adbConnectPort = cPort
-                val pPort = etPairPort.text.toString().trim().toIntOrNull() ?: -1
-                val pCode = etPairCode.text.toString().trim()
-                if (pPort !in 1024..65535 || pCode.length != 6) {
-                    Toast.makeText(this, "已保存连接端口；如需首次配对请填入 5 位配对端口和 6 位配对码", Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
-                }
-                Toast.makeText(this, "正在配对本机 127.0.0.1:$pPort …", Toast.LENGTH_SHORT).show()
-                Thread {
-                    val (ok, msg) = CastRuntime.bgVirtualDisplay.pairWirelessDebugging(pPort, pCode)
-                    if (ok) CastRuntime.settings.adbPaired = true
-                    runOnUiThread {
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                        CastRuntime.notifyListeners()
-                    }
-                }.start()
-            }
-            .setNeutralButton("重置本地密钥") { _, _ ->
-                Thread {
-                    CastRuntime.bgVirtualDisplay.regenerateKeys()
-                    CastRuntime.settings.adbPaired = false
-                    runOnUiThread {
-                        Toast.makeText(this, "已重新生成本机 RSA-2048 调试密钥，需重新配对", Toast.LENGTH_SHORT).show()
-                        CastRuntime.notifyListeners()
-                    }
-                }.start()
-            }
-            .setNegativeButton("关闭", null)
             .show()
     }
 
     private fun showDlnaGuideDialog() {
         AlertDialog.Builder(this)
-            .setTitle("后台流转 / DLNA 直推 / CarWith 说明")
+            .setTitle("Shizuku 后台流转 / DLNA 收藏 / CarWith 说明")
             .setMessage(
-                "1. 【后台虚拟屏流转（参考易控车机版 · 最强后台方案）】：\n" +
-                    "• 通过 Android 11+ 本机无线调试（仅连 127.0.0.1，绝不开放 5555 局域网端口，启动后立刻断开 ADB）创建独立后台虚拟屏。\n" +
-                    "• B站/高德/音乐在独立副屏全速运行，手机锁屏、切微信都不冻结，车机触控仅控制后台虚拟屏，不干扰手机前台！\n\n" +
-                    "2. 【视频直推 (DLNA) 与 收藏切换】：\n" +
-                    "• 在 B站/腾讯/爱奇艺/优酷 点 TV 图标选「${CastRuntime.settings.dlnaDeviceName}」；投屏时可在车机顶部点「★ 保存推流」命名收藏，并在右侧随时切换，手机断联也能独立续播。\n\n" +
-                    "3. 【关于小米 CarWith 的真实技术结论】：\n" +
-                    "• 经对 com.miui.carlink 4.x 与真机检测确认：CarWith 车机主界面受系统签名权限（START_CARLINKSERVICE）和 7 通道加密握手保护，普通第三方 App 无法直接拉起其车机桌面，仅能打开系统设置/连接引导页（且需开启小米「后台弹出界面」）。如需将任意 App 投到车机后台播放，请直接使用本软件的「后台流转(防冻结)」！"
+                "1. 【Shizuku 后台虚拟屏流转（防冻结 + 独立触控）】：\n" +
+                    "• 通过官方 Shizuku UserService（零 TCP 端口、零 5555、无任意 Shell 接口、内存匿名管道传帧）创建独立后台虚拟屏。\n" +
+                    "• B站/高德/音乐在独立副屏全速运行，手机锁屏、切微信都不冻结，车机触控仅作用于后台虚拟屏，不干扰手机前台！\n\n" +
+                    "2. 【视频直推 (DLNA) 与 命名收藏切换】：\n" +
+                    "• 在 B站/腾讯/爱奇艺/优酷 点 TV 图标选「${CastRuntime.settings.dlnaDeviceName}」；投屏时在车机顶部点「★ 保存推流」命名收藏，可在右侧悬浮栏与片单随时切换，断联也能独立续播。\n\n" +
+                    "3. 【关于小米 CarWith 的真实结论】：\n" +
+                    "• CarWith 车机主桌面受系统签名权限与 7 通道加密握手限制，第三方无法直接渲染，仅能打开系统设置/连接页；后台投屏任意应用请直接使用「后台流转(防冻结)」！"
             )
             .setPositiveButton("我知道了", null)
             .show()
@@ -657,21 +613,45 @@ class MainActivity : AppCompatActivity() {
             btnTogglePin.setTextColor(coral)
         }
 
+        val shizukuInstalled = CastRuntime.bgVirtualDisplay.isShizukuInstalled()
+        val shizukuRunning = CastRuntime.bgVirtualDisplay.isShizukuRunning()
+        val shizukuGranted = CastRuntime.bgVirtualDisplay.hasShizukuPermission()
+
+        when {
+            shizukuGranted -> {
+                btnShizukuAuth.text = "Shizuku:已授权"
+                btnShizukuAuth.setTextColor(green)
+            }
+            shizukuRunning -> {
+                btnShizukuAuth.text = "点此授权Shizuku"
+                btnShizukuAuth.setTextColor(mint)
+            }
+            shizukuInstalled -> {
+                btnShizukuAuth.text = "启动Shizuku"
+                btnShizukuAuth.setTextColor(coral)
+            }
+            else -> {
+                btnShizukuAuth.text = "安装Shizuku"
+                btnShizukuAuth.setTextColor(coral)
+            }
+        }
+
         if (snap.bgCastActive) {
             val appLabel = snap.bgActiveAppName.ifBlank { "独立虚拟屏 #${snap.bgDisplayId}" }
             tvCastStateTitle.text = "后台流转中 · $appLabel"
-            tvCastStateSub.text = "虚拟屏 ${snap.captureWidth}×${snap.captureHeight} · 切后台/锁屏不冻结 · 触控独立"
+            tvCastStateSub.text = "Shizuku 虚拟屏 ${snap.captureWidth}×${snap.captureHeight} · 锁屏/切后台不冻结"
             btnToggleBgCast.text = "停止后台流转"
             btnToggleBgCast.setTextColor(coral)
-            tvBgCastHint.text = "虚拟屏 #${snap.bgDisplayId} 运行中（ADB已断开 · 仅本地UID通道）"
+            tvBgCastHint.text = "Shizuku 虚拟屏 #${snap.bgDisplayId} 运行中（匿名内核管道 · 零端口）"
             tvBgCastHint.setTextColor(green)
         } else {
             btnToggleBgCast.text = "后台流转(防冻结)"
             btnToggleBgCast.setTextColor(violet)
-            tvBgCastHint.text = if (CastRuntime.settings.adbPaired) {
-                "无线调试已配对 · 点上方「后台流转」即可后台播放/反控"
-            } else {
-                "后台虚拟屏（易控模式）：先点右侧配对本机 127.0.0.1 无线调试"
+            tvBgCastHint.text = when {
+                shizukuGranted -> "Shizuku 已就绪 · 点上方「后台流转」即可后台不冻结播放"
+                shizukuRunning -> "检测到 Shizuku 已运行 · 点右侧授权后即可一键后台流转"
+                shizukuInstalled -> "请先点右侧打开 Shizuku 并启动服务"
+                else -> "后台虚拟屏（Shizuku 驱动）：防冻结 + 独立触控"
             }
             tvBgCastHint.setTextColor(secondary)
         }
@@ -786,19 +766,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun showOpenSourceDialog() {
         AlertDialog.Builder(this)
-            .setTitle("极屏投屏 Live v2.5.0 · 开源声明")
+            .setTitle("极屏投屏 Live v2.6.0 · 开源声明")
             .setMessage(
                 "本软件为免费开源项目，遵循 MIT License 开源协议。\n" +
                     "GitHub 仓库：https://github.com/a294503168/carlive-cast\n\n" +
-                    "v2.5.0 核心特性：\n" +
-                    "• 完全本地局域网运行，6位安全连接码配对 + 暴力破解限流 + DLNA SSRF防护\n" +
-                    "• 安全后台虚拟屏流转（借鉴 Easycontrol_For_Car 思路，仅连本机127.0.0.1，启动即断ADB，无任意Shell接口）\n" +
+                    "v2.6.0 核心特性：\n" +
+                    "• 完全本地局域网运行，6位安全连接码配对 + 防暴力破解限流 + DLNA SSRF防护\n" +
+                    "• 官方 Shizuku UserService 后台虚拟屏流转（借鉴 Easycontrol_For_Car，一键授权、零5555端口、内存匿名管道传帧、无任意Shell接口）\n" +
                     "• DLNA 视频直推一键命名收藏与右侧随时切换，手机断联独立续播\n\n" +
                     "第三方开源组件致谢：\n" +
-                    "• libadb-android (Apache-2.0) & Conscrypt (Apache-2.0)\n" +
+                    "• Shizuku API (Apache-2.0)\n" +
                     "• hls.js (Apache-2.0) & ZXing Core (Apache-2.0)\n" +
                     "• AndroidX, Material Components & Kotlin Coroutines (Apache-2.0)\n" +
-                    "• 后台虚拟屏架构致谢开源社区 scrcpy / Easycontrol_For_Car"
+                    "• 后台虚拟屏思路致谢开源社区 scrcpy / Easycontrol_For_Car"
             )
             .setPositiveButton("确定", null)
             .show()
@@ -916,4 +896,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val REQ_SHIZUKU_PERM = 9201
+    }
 }

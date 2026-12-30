@@ -9,41 +9,31 @@ Third-Party Open-Source Software Notices
 
 This project bundles or depends on the following open-source libraries, each governed by its own license:
 
-1. libadb-android
-   - Repository: https://github.com/MuntashirAkon/libadb-android
-   - License: Dual-licensed under Apache License 2.0 or GPL-3.0-or-later (used under Apache License 2.0)
-   - Usage: Localhost-only (127.0.0.1) Android 11+ Wireless Debugging TLS pairing to bootstrap the sandboxed background VirtualDisplay daemon.
-
-2. sun-security-android
-   - Repository: https://github.com/MuntashirAkon/sun-security-android
-   - License: Apache License 2.0 / GPL-2.0-with-classpath-exception
-   - Usage: Local X.509 self-signed certificate generation for localhost ADB TLS identity.
-
-3. Conscrypt Android
-   - Repository: https://github.com/google/conscrypt
+1. Shizuku API & Provider (dev.rikka.shizuku:api, dev.rikka.shizuku:provider)
+   - Repository: https://github.com/RikkaApps/Shizuku-API
    - License: Apache License 2.0
-   - Usage: TLSv1.3 provider for Android 11+ Wireless Debugging pairing.
+   - Usage: Official UserService Binder IPC for zero-root, zero-port background VirtualDisplay creation and input injection.
 
-4. hls.js
+2. hls.js
    - Repository: https://github.com/video-dev/hls.js
    - License: Apache License 2.0
    - Usage: Bundled locally at android-app/app/src/main/assets/web/vendor/hls.min.js for offline-capable HLS (.m3u8) playback in car head-unit browsers.
 
-5. ZXing ("Zebra Crossing") Core
+3. ZXing ("Zebra Crossing") Core
    - Repository: https://github.com/zxing/zxing
    - License: Apache License 2.0
    - Usage: Local QR code bitmap generation inside the Android companion app.
 
-6. AndroidX & Material Components for Android
+4. AndroidX & Material Components for Android
    - Repository: https://github.com/androidx/androidx & https://github.com/material-components/material-components-android
    - License: Apache License 2.0
    - Usage: Native Android UI framework and compatibility components.
 
-7. Kotlin Standard Library & Kotlinx Coroutines
+5. Kotlin Standard Library & Kotlinx Coroutines
    - Repository: https://github.com/JetBrains/kotlin & https://github.com/Kotlin/kotlinx.coroutines
    - License: Apache License 2.0
    - Usage: Android application runtime.
 
 Community Acknowledgements
 ==========================
-- VirtualDisplay background app streaming architecture inspired by Genymobile/scrcpy (Apache-2.0) and eiyooooo/Easycontrol_For_Car, re-implemented independently with localhost-only loopback binding, SO_PEERCRED UID verification, zero arbitrary shell execution, and immediate ADB session disconnect.
+- Background VirtualDisplay app streaming architecture inspired by Genymobile/scrcpy (Apache-2.0) and eiyooooo/Easycontrol_For_Car, implemented cleanly over Shizuku UserService + anonymous in-memory kernel pipe with zero exposed TCP ports and zero arbitrary shell execution.

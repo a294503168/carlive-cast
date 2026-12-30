@@ -145,8 +145,7 @@ object CastRuntime {
     fun startBgVirtualDisplay(
         context: Context,
         packageName: String? = null,
-        appName: String? = null,
-        connectPort: Int = settings.adbConnectPort
+        appName: String? = null
     ): Pair<Boolean, String> {
         init(context)
         ensureServerStarted(context)
@@ -155,7 +154,6 @@ object CastRuntime {
             captureEngine.stop()
         }
         val res = bgVirtualDisplay.start(
-            connectPort = connectPort,
             config = settings.config,
             initialPackage = packageName,
             initialAppName = appName

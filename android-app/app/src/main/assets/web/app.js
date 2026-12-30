@@ -1988,12 +1988,19 @@
   }
 
   function updateBgVirtualDisplayUi() {
-    const active = !!(state.bgVirtualDisplay && state.bgVirtualDisplay.active);
+    const vd = state.bgVirtualDisplay || {};
+    const active = !!vd.active;
     if (el.bgVdStatusChip) {
-      el.bgVdStatusChip.classList.toggle('active', active);
-      el.bgVdStatusChip.textContent = active
-        ? `虚拟屏 #${state.bgVirtualDisplay.displayId} 运行中 · ${state.bgVirtualDisplay.activeAppName || '独立运行'}`
-        : '后台虚拟屏未开启（需先在手机端配对本机无线调试）';
+      el.bgVdStatusChip.classList.toggle('active', active || !!vd.shizukuGranted);
+      if (active) {
+        el.bgVdStatusChip.textContent = `Shizuku 虚拟屏 #${vd.displayId} 运行中 · ${vd.activeAppName || '独立运行'}`;
+      } else if (vd.shizukuGranted) {
+        el.bgVdStatusChip.textContent = 'Shizuku 已就绪 · 点下方应用即可后台流转';
+      } else if (vd.shizukuRunning) {
+        el.bgVdStatusChip.textContent = '请在手机 App 点「点此授权Shizuku」';
+      } else {
+        el.bgVdStatusChip.textContent = '需先在手机端启动并授权 Shizuku';
+      }
     }
     if (el.btnStopBgVd) el.btnStopBgVd.classList.toggle('hidden', !active);
     if (el.btnCarLinkModeBg) el.btnCarLinkModeBg.classList.toggle('primary', state.carLinkLaunchMode === 'bg');

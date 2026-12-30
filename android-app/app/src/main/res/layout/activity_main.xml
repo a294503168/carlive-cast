@@ -269,7 +269,7 @@
                     app:strokeColor="@color/border_accent" />
             </LinearLayout>
 
-            <!-- Compact EasyControl-Style Background VirtualDisplay Status & Security Pairing Row -->
+            <!-- Compact Shizuku Background VirtualDisplay Status & 1-Tap Authorization Row -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -287,12 +287,12 @@
                     android:layout_weight="1"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="后台虚拟屏（易控模式）：仅连本机127.0.0.1，不开放5555端口"
+                    android:text="后台虚拟屏（Shizuku 驱动）：防冻结 + 触控独立，无5555端口"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
 
                 <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnPairWirelessAdb"
+                    android:id="@+id/btnShizukuAuth"
                     style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                     android:layout_width="wrap_content"
                     android:layout_height="30dp"
@@ -301,7 +301,7 @@
                     android:insetBottom="0dp"
                     android:minWidth="0dp"
                     android:paddingHorizontal="9dp"
-                    android:text="配对无线调试"
+                    android:text="授权 Shizuku"
                     android:textColor="@color/accent_mint"
                     android:textSize="11sp"
                     app:cornerRadius="15dp"

@@ -52,18 +52,6 @@ class CastSettings(context: Context) {
         return code
     }
 
-    var adbPaired: Boolean
-        get() = prefs.getBoolean(KEY_ADB_PAIRED, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_ADB_PAIRED, value).apply()
-        }
-
-    var adbConnectPort: Int
-        get() = prefs.getInt(KEY_ADB_CONNECT_PORT, 0)
-        set(value) {
-            prefs.edit().putInt(KEY_ADB_CONNECT_PORT, if (value in 1024..65535) value else 0).apply()
-        }
-
     fun getSavedDlnaStreamsJson(): String {
         return prefs.getString(KEY_DLNA_SAVED, "[]") ?: "[]"
     }
@@ -252,8 +240,6 @@ class CastSettings(context: Context) {
         private const val KEY_DLNA_SAVED = "dlna_saved_streams_json"
         private const val KEY_PIN_ENABLED = "security_pin_enabled"
         private const val KEY_ACCESS_PIN = "security_access_pin"
-        private const val KEY_ADB_PAIRED = "vdisplay_adb_paired"
-        private const val KEY_ADB_CONNECT_PORT = "vdisplay_adb_connect_port"
         private const val LEGACY_DLNA_NAME = "极屏投屏 Live (车载)"
         private const val DEFAULT_DLNA_NAME = "极屏影音 · 车载 (DLNA)"
     }

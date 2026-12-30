@@ -23,6 +23,7 @@
 
     <!-- Explicit Android 11+ package & Settings-tile intent visibility for CarWith / CarLink / Navigation -->
     <queries>
+        <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.baidu.carlife" />
         <package android:name="com.baidu.carlife.xiaomi" />
         <package android:name="com.baidu.carlife.samsung" />
@@ -97,6 +98,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <service
             android:name=".CastForegroundService"

@@ -442,8 +442,7 @@ class LocalCastServer(
                     val (ok, msg) = if (pkg.isBlank()) {
                         Pair(false, "请选择要在后台虚拟屏运行的应用")
                     } else if (bgVirtualDisplay.isRunning) {
-                        val launched = bgVirtualDisplay.launchApp(pkg, name)
-                        Pair(launched, if (launched) "已在后台虚拟屏启动「$name」" else "应用包名无效")
+                        bgVirtualDisplay.launchApp(pkg, name)
                     } else {
                         CastRuntime.startBgVirtualDisplay(appContext, pkg, name)
                     }
@@ -974,8 +973,7 @@ class LocalCastServer(
                     val inBg = obj.optBoolean("inBackground", bgVirtualDisplay.isRunning)
                     if (pkg.isNotEmpty()) {
                         val (ok, msg) = if (inBg && bgVirtualDisplay.isRunning) {
-                            val launched = bgVirtualDisplay.launchApp(pkg, name)
-                            Pair(launched, if (launched) "已在后台虚拟屏切换至「$name」" else "应用包名无效")
+                            bgVirtualDisplay.launchApp(pkg, name)
                         } else {
                             CarLinkLauncher.launchApp(appContext, pkg)
                         }

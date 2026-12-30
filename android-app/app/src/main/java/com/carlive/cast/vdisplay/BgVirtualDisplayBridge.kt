@@ -1,29 +1,31 @@
 package com.carlive.cast.vdisplay
 
+import android.content.ComponentName
 import android.content.Context
-import android.net.LocalServerSocket
-import android.net.LocalSocket
-import android.os.Process
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import com.carlive.cast.BuildConfig
 import com.carlive.cast.CastConfig
-import org.json.JSONArray
 import org.json.JSONObject
+import rikka.shizuku.Shizuku
+import java.io.BufferedInputStream
 import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.nio.charset.StandardCharsets
-import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /**
- * App-side Controller & IPC Bridge for BgCastDaemon (EasyControl-inspired Background App Streaming).
+ * App-side Shizuku Controller & Frame Pipe Bridge for EasyControl-style Background VirtualDisplay.
  *
  * Security model:
- * - Creates a random one-time abstract LocalServerSocket.
- * - Accepts EXACTLY ONE peer connection and enforces kernel SO_PEERCRED UID == Process.SHELL_UID (2000).
- * - Immediately closes LocalServerSocket so no second client can attach.
- * - Streams frames directly into ScreenCaptureEngine external pipeline & routes browser touches strictly to vdId.
+ * - Official Shizuku UserService (daemon=false) bound exclusively to com.carlive.cast via Binder IPC.
+ * - Zero TCP ports, zero ADB 5555, zero mutable external jars, zero arbitrary shell execution.
+ * - Uses anonymous in-memory kernel pipe (ParcelFileDescriptor.createPipe) for high-FPS JPEG streaming.
  */
 class BgVirtualDisplayBridge(
     private val context: Context,
@@ -32,13 +34,18 @@ class BgVirtualDisplayBridge(
     private val onToastEvent: (String) -> Unit
 ) {
     private val appContext = context.applicationContext
-    private val adbController by lazy { LocalAdbController(appContext) }
-
     private val running = AtomicBoolean(false)
-    private val writeLock = Any()
 
-    private var daemonSocket: LocalSocket? = null
-    private var outStream: DataOutputStream? = null
+    @Volatile
+    private var remoteService: IBgCastService? = null
+
+    @Volatile
+    private var currentConn: ServiceConnection? = null
+
+    @Volatile
+    private var readPfd: ParcelFileDescriptor? = null
+
+    @Volatile
     private var readerThread: Thread? = null
 
     @Volatile
@@ -68,210 +75,278 @@ class BgVirtualDisplayBridge(
     val isRunning: Boolean
         get() = running.get()
 
-    fun pairWirelessDebugging(pairingPort: Int, pairingCode: String): Pair<Boolean, String> {
-        return adbController.pairLoopback(pairingPort, pairingCode)
+    private val userServiceArgs by lazy {
+        Shizuku.UserServiceArgs(ComponentName(BuildConfig.APPLICATION_ID, ShizukuBgCastService::class.java.name))
+            .daemon(false)
+            .processNameSuffix("bgcast")
+            .debuggable(BuildConfig.DEBUG)
+            .version(BuildConfig.VERSION_CODE)
     }
 
-    fun discoverPairingPort(): Int = adbController.discoverLocalServicePort("_adb-tls-pairing._tcp.", 2500L)
-    fun discoverConnectPort(): Int = adbController.discoverLocalServicePort("_adb-tls-connect._tcp.", 2500L)
+    fun isShizukuInstalled(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.packageManager.getPackageInfo(SHIZUKU_PKG, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.packageManager.getPackageInfo(SHIZUKU_PKG, 0)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
-    fun regenerateKeys() {
-        adbController.regenerateIdentity()
+    fun isShizukuRunning(): Boolean {
+        return try {
+            Shizuku.pingBinder()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun hasShizukuPermission(): Boolean {
+        return try {
+            Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun requestShizukuPermission(requestCode: Int): Pair<Boolean, String> {
+        return try {
+            if (!Shizuku.pingBinder()) {
+                return if (isShizukuInstalled()) {
+                    Pair(false, "检测到 Shizuku 尚未运行，请先打开 Shizuku 并启动服务")
+                } else {
+                    Pair(false, "手机未安装 Shizuku，请先安装并启动 Shizuku 后再授权")
+                }
+            }
+            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                return Pair(true, "Shizuku 已授权，可直接开启后台虚拟屏流转")
+            }
+            if (Shizuku.isPreV11()) {
+                return Pair(false, "Shizuku 版本过低，请升级到最新版本 Shizuku")
+            }
+            Shizuku.requestPermission(requestCode)
+            Pair(true, "已弹出 Shizuku 授权框，请点击「始终允许」")
+        } catch (t: Throwable) {
+            Pair(false, "请求 Shizuku 授权失败: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    fun openShizukuApp(ctx: Context): Boolean {
+        return try {
+            val intent = ctx.packageManager.getLaunchIntentForPackage(SHIZUKU_PKG) ?: return false
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun start(
-        connectPort: Int,
         config: CastConfig,
         initialPackage: String? = null,
         initialAppName: String? = null,
         preferredWidth: Int = 720,
         preferredHeight: Int = 1280
     ): Pair<Boolean, String> {
-        if (running.get()) {
+        if (running.get() && remoteService != null) {
             if (!initialPackage.isNullOrBlank()) {
-                launchApp(initialPackage, initialAppName ?: initialPackage)
+                val (ok, msg) = launchApp(initialPackage, initialAppName ?: initialPackage)
+                return Pair(ok, msg)
             }
-            return Pair(true, "后台虚拟屏已在运行")
+            return Pair(true, "Shizuku 后台虚拟屏已在运行")
+        }
+
+        if (!isShizukuRunning()) {
+            val msg = if (isShizukuInstalled()) {
+                "Shizuku 服务未运行，请先在 Shizuku App 中启动服务"
+            } else {
+                "请先安装并启动 Shizuku（无需 Root），再点「授权 Shizuku」"
+            }
+            lastError = msg
+            onStateChanged()
+            return Pair(false, msg)
+        }
+        if (!hasShizukuPermission()) {
+            val msg = "尚未授予 Shizuku 权限，请先在手机 App 点「授权 Shizuku」"
+            lastError = msg
+            onStateChanged()
+            return Pair(false, msg)
         }
 
         lastError = ""
-        val randBytes = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val socketName = "carlive_vd_" + randBytes.joinToString("") { "%02x".format(it) }
+        val boundLatch = CountDownLatch(1)
+        var boundSvc: IBgCastService? = null
 
-        var serverSock: LocalServerSocket? = null
-        val acceptedLatch = CountDownLatch(1)
-        val readyLatch = CountDownLatch(1)
-        var acceptedPeer: LocalSocket? = null
-        var acceptErr: String? = null
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                if (service != null && service.pingBinder()) {
+                    boundSvc = IBgCastService.Stub.asInterface(service)
+                    remoteService = boundSvc
+                }
+                boundLatch.countDown()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                remoteService = null
+                if (running.get()) {
+                    stop()
+                }
+            }
+        }
+        currentConn = conn
 
         try {
-            serverSock = LocalServerSocket(socketName)
-            val ss = serverSock
-            val acceptThread = Thread({
-                try {
-                    val peer = ss.accept()
-                    val peerUid = peer.peerCredentials?.uid ?: -1
-                    // Kernel-enforced UID check: ONLY Android shell (uid=2000) may connect!
-                    if (peerUid != Process.SHELL_UID) {
-                        try { peer.close() } catch (_: Exception) {}
-                        acceptErr = "安全校验失败：非法进程尝试连接 (uid=$peerUid)"
-                    } else {
-                        acceptedPeer = peer
-                    }
-                } catch (t: Throwable) {
-                    acceptErr = t.message
-                } finally {
-                    try { ss.close() } catch (_: Exception) {}
-                    acceptedLatch.countDown()
-                }
-            }, "CarLiveVdAccept")
-            acceptThread.start()
-
-            val apkPath = appContext.applicationInfo.sourceDir
-            val (bootOk, bootMsg) = adbController.bootstrapDaemon(connectPort, apkPath, socketName)
-            if (!bootOk) {
-                try { serverSock.close() } catch (_: Exception) {}
-                lastError = bootMsg
-                onStateChanged()
-                return Pair(false, bootMsg)
+            Shizuku.bindUserService(userServiceArgs, conn)
+            if (!boundLatch.await(5000L, TimeUnit.MILLISECONDS) || boundSvc == null) {
+                val msg = "连接 Shizuku 后台虚拟屏服务超时，请确认 Shizuku 正常运行"
+                lastError = msg
+                stop()
+                return Pair(false, msg)
             }
 
-            if (!acceptedLatch.await(4500L, TimeUnit.MILLISECONDS) || acceptedPeer == null) {
-                try { serverSock.close() } catch (_: Exception) {}
-                val reason = acceptErr ?: "后台虚拟屏进程握手超时，请确认无线调试已开启且已配对"
-                lastError = reason
-                onStateChanged()
-                return Pair(false, reason)
-            }
-
-            val peer = acceptedPeer!!
-            daemonSocket = peer
-            outStream = DataOutputStream(peer.outputStream)
-            running.set(true)
-
-            val dis = DataInputStream(peer.inputStream)
-            readerThread = Thread({
-                readLoop(dis, readyLatch)
-            }, "CarLiveVdReader").apply { start() }
+            val svc = boundSvc!!
+            val pipe = ParcelFileDescriptor.createPipe()
+            val rFd = pipe[0]
+            val wFd = pipe[1]
+            readPfd = rFd
 
             val targetW = (preferredWidth.coerceIn(480, 1440) and 0x7FFFFFFE)
             val targetH = (preferredHeight.coerceIn(480, 1920) and 0x7FFFFFFE)
             width = targetW
             height = targetH
 
-            sendCommand(JSONObject().apply {
-                put("cmd", "init")
-                put("width", targetW)
-                put("height", targetH)
-                put("dpi", 280)
-                put("fps", config.fps)
-                put("quality", config.quality)
-            })
-
-            if (!readyLatch.await(4000L, TimeUnit.MILLISECONDS) || virtualDisplayId <= 0) {
-                val reason = lastError.ifBlank { "创建后台虚拟屏失败，请检查系统兼容性" }
-                stop()
-                return Pair(false, reason)
+            val createdId = try {
+                svc.startDisplay(wFd, targetW, targetH, 280, config.fps, config.quality)
+            } finally {
+                // Close local copy of write end; remote UserService owns its duplicated fd
+                try { wFd.close() } catch (_: Exception) {}
             }
+
+            if (createdId <= 0) {
+                val err = try { svc.lastError } catch (_: Throwable) { "" }
+                val msg = err.ifBlank { "Shizuku 创建后台虚拟屏失败（请确认 Android 11+ 系统兼容）" }
+                lastError = msg
+                stop()
+                return Pair(false, msg)
+            }
+
+            virtualDisplayId = createdId
+            running.set(true)
+
+            readerThread = Thread({
+                readPipeLoop(rFd)
+            }, "CarLiveShizukuFrameReader").apply { start() }
 
             onStateChanged()
+
             if (!initialPackage.isNullOrBlank()) {
-                launchApp(initialPackage, initialAppName ?: initialPackage)
+                val (launchOk, launchMsg) = launchApp(initialPackage, initialAppName ?: initialPackage)
+                return if (launchOk) {
+                    Pair(true, "已通过 Shizuku 在后台虚拟屏 #$createdId 启动「${initialAppName ?: initialPackage}」")
+                } else {
+                    Pair(true, "虚拟屏 #$createdId 已就绪，但启动应用提示：$launchMsg")
+                }
             }
-            return Pair(true, "后台虚拟屏 #$virtualDisplayId 已就绪（独立运行，不随切后台冻结）")
+            return Pair(true, "Shizuku 后台虚拟屏 #$createdId 已就绪（切后台/锁屏不冻结）")
         } catch (t: Throwable) {
-            try { serverSock?.close() } catch (_: Exception) {}
-            stop()
-            val msg = "启动后台虚拟屏异常: ${t.message ?: t.javaClass.simpleName}"
+            val msg = "Shizuku 启动后台虚拟屏异常: ${t.message ?: t.javaClass.simpleName}"
             lastError = msg
+            stop()
             return Pair(false, msg)
         }
     }
 
-    fun launchApp(packageName: String, displayName: String = packageName): Boolean {
-        if (!running.get()) return false
-        if (!PKG_REGEX.matches(packageName)) return false
-        activePackage = packageName
-        activeAppName = displayName
-        sendCommand(JSONObject().apply {
-            put("cmd", "launch")
-            put("package", packageName)
-        })
-        onStateChanged()
-        return true
+    fun launchApp(packageName: String, displayName: String = packageName): Pair<Boolean, String> {
+        val svc = remoteService ?: return Pair(false, "后台虚拟屏尚未启动")
+        if (!running.get()) return Pair(false, "后台虚拟屏尚未启动")
+        if (!PKG_REGEX.matches(packageName)) return Pair(false, "非法应用包名")
+
+        return try {
+            val resp = svc.launchApp(packageName) ?: "ERR:无响应"
+            if (resp.startsWith("OK:")) {
+                activePackage = packageName
+                activeAppName = displayName
+                onStateChanged()
+                Pair(true, "已在后台虚拟屏 #$virtualDisplayId 切换至「$displayName」")
+            } else {
+                val errMsg = resp.removePrefix("ERR:")
+                onToastEvent(errMsg)
+                Pair(false, errMsg)
+            }
+        } catch (t: Throwable) {
+            Pair(false, "启动失败: ${t.message ?: t.javaClass.simpleName}")
+        }
     }
 
     fun injectTap(normX: Float, normY: Float, durationMs: Long) {
         if (!running.get()) return
-        sendCommand(JSONObject().apply {
-            put("cmd", "touch_tap")
-            put("x", normX.coerceIn(0f, 1f).toDouble())
-            put("y", normY.coerceIn(0f, 1f).toDouble())
-            put("duration", durationMs.coerceIn(30L, 1200L))
-        })
+        try {
+            remoteService?.injectTap(normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f), durationMs.coerceIn(30L, 600L))
+        } catch (_: Throwable) {}
     }
 
     fun injectSwipe(points: List<Pair<Float, Float>>, durationMs: Long) {
         if (!running.get() || points.size < 2) return
-        val arr = JSONArray()
-        points.take(36).forEach { (x, y) ->
-            arr.put(JSONObject().put("x", x.coerceIn(0f, 1f).toDouble()).put("y", y.coerceIn(0f, 1f).toDouble()))
-        }
-        sendCommand(JSONObject().apply {
-            put("cmd", "touch_swipe")
-            put("points", arr)
-            put("duration", durationMs.coerceIn(60L, 1500L))
-        })
+        val limited = points.take(36)
+        val xs = FloatArray(limited.size) { limited[it].first.coerceIn(0f, 1f) }
+        val ys = FloatArray(limited.size) { limited[it].second.coerceIn(0f, 1f) }
+        try {
+            remoteService?.injectSwipe(xs, ys, durationMs.coerceIn(60L, 1500L))
+        } catch (_: Throwable) {}
     }
 
     fun injectNavKey(key: String) {
         if (!running.get()) return
-        sendCommand(JSONObject().apply {
-            put("cmd", "nav_key")
-            put("key", key)
-        })
+        try {
+            remoteService?.injectNavKey(key)
+        } catch (_: Throwable) {}
     }
 
     fun updateConfig(config: CastConfig) {
         if (!running.get()) return
-        sendCommand(JSONObject().apply {
-            put("cmd", "config")
-            put("fps", config.fps)
-            put("quality", config.quality)
-        })
+        try {
+            remoteService?.updateConfig(config.fps, config.quality)
+        } catch (_: Throwable) {}
     }
 
     fun updateViewportHint(vpW: Int, vpH: Int) {
         if (!running.get()) return
-        // Clamp to crisp automotive resolution while matching exact car browser aspect ratio!
         val scale = minOf(1280f / maxOf(vpW, vpH).coerceAtLeast(1), 1f)
         val targetW = ((vpW * scale).toInt().coerceIn(480, 1280) and 0x7FFFFFFE)
         val targetH = ((vpH * scale).toInt().coerceIn(480, 1600) and 0x7FFFFFFE)
         if (abs(targetW - width) < 40 && abs(targetH - height) < 40) return
         width = targetW
         height = targetH
-        sendCommand(JSONObject().apply {
-            put("cmd", "resize")
-            put("width", targetW)
-            put("height", targetH)
-            put("dpi", if (targetW > targetH) 240 else 280)
-        })
+        try {
+            remoteService?.resizeDisplay(targetW, targetH, if (targetW > targetH) 240 else 280)
+        } catch (_: Throwable) {}
     }
 
     fun stop() {
         val wasRunning = running.getAndSet(false)
-        try {
-            if (wasRunning) {
-                sendCommand(JSONObject().put("cmd", "stop"))
-            }
-        } catch (_: Exception) {}
-        try { daemonSocket?.close() } catch (_: Exception) {}
-        daemonSocket = null
-        outStream = null
+        val svc = remoteService
+        val conn = currentConn
+        val rFd = readPfd
+
+        remoteService = null
+        currentConn = null
+        readPfd = null
         readerThread = null
         virtualDisplayId = -1
         activePackage = ""
         activeAppName = ""
+
+        try { svc?.stopDisplay() } catch (_: Throwable) {}
+        try { rFd?.close() } catch (_: Throwable) {}
+        if (conn != null) {
+            try { Shizuku.unbindUserService(userServiceArgs, conn, true) } catch (_: Throwable) {}
+        }
+
         if (wasRunning) {
             onStateChanged()
         }
@@ -284,86 +359,41 @@ class BgVirtualDisplayBridge(
         put("activeAppName", activeAppName)
         put("width", width)
         put("height", height)
+        put("shizukuInstalled", isShizukuInstalled())
+        put("shizukuRunning", isShizukuRunning())
+        put("shizukuGranted", hasShizukuPermission())
         put("lastError", lastError)
     }
 
-    private fun readLoop(dis: DataInputStream, readyLatch: CountDownLatch) {
+    private fun readPipeLoop(pfd: ParcelFileDescriptor) {
         try {
-            while (running.get()) {
-                val magic = dis.readInt()
-                val len = dis.readInt()
-                if (len <= 0 || len > 8_388_608) break
-
-                when (magic) {
-                    MAGIC_FRM -> {
-                        if (len <= 8) break
-                        val w = dis.readInt()
-                        val h = dis.readInt()
-                        val jpeg = ByteArray(len - 8)
-                        dis.readFully(jpeg)
-                        width = w
-                        height = h
-                        onFrameReceived(jpeg, w, h)
-                    }
-
-                    MAGIC_EVT -> {
-                        val raw = ByteArray(len)
-                        dis.readFully(raw)
-                        val evt = JSONObject(String(raw, StandardCharsets.UTF_8))
-                        when (evt.optString("type")) {
-                            "ready" -> {
-                                virtualDisplayId = evt.optInt("displayId", -1)
-                                width = evt.optInt("width", width)
-                                height = evt.optInt("height", height)
-                                readyLatch.countDown()
-                            }
-                            "resized" -> {
-                                width = evt.optInt("width", width)
-                                height = evt.optInt("height", height)
-                                onStateChanged()
-                            }
-                            "launched" -> {
-                                val msg = evt.optString("message", "")
-                                if (msg.isNotBlank()) onToastEvent(msg)
-                            }
-                            "error" -> {
-                                lastError = evt.optString("message", "虚拟屏异常")
-                                onToastEvent(lastError)
-                                readyLatch.countDown()
-                            }
-                        }
-                    }
-
-                    else -> break
+            ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
+                val dis = DataInputStream(BufferedInputStream(ins, 65536))
+                while (running.get()) {
+                    val magic = dis.readInt()
+                    if (magic != ShizukuBgCastService.MAGIC_FRM) break
+                    val w = dis.readInt()
+                    val h = dis.readInt()
+                    val len = dis.readInt()
+                    if (w <= 0 || h <= 0 || len <= 0 || len > 8_388_608) break
+                    val jpeg = ByteArray(len)
+                    dis.readFully(jpeg)
+                    width = w
+                    height = h
+                    onFrameReceived(jpeg, w, h)
                 }
             }
         } catch (_: Throwable) {
-            // Daemon exited
+            // Normal close or pipe EOF
         } finally {
-            readyLatch.countDown()
-            stop()
-        }
-    }
-
-    private fun sendCommand(json: JSONObject) {
-        val bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
-        synchronized(writeLock) {
-            val out = outStream ?: return
-            try {
-                out.writeInt(MAGIC_CMD)
-                out.writeInt(bytes.size)
-                out.write(bytes)
-                out.flush()
-            } catch (_: Throwable) {
+            if (running.get()) {
                 stop()
             }
         }
     }
 
     companion object {
-        private const val MAGIC_CMD = 0x434D4430
-        private const val MAGIC_EVT = 0x45565430
-        private const val MAGIC_FRM = 0x46524D45
+        const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
         private val PKG_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
     }
 }
