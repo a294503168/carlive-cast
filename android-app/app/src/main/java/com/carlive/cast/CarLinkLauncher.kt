@@ -1,12 +1,22 @@
 package com.carlive.cast
 
+import android.app.Activity
+import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
+import java.lang.ref.WeakReference
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 data class CarLinkAppSpec(
     val id: String,
@@ -43,8 +53,22 @@ data class ResolvedCarLinkApp(
 
 object CarLinkLauncher {
 
+    private var foregroundActivityRef: WeakReference<Activity>? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun attachForegroundActivity(activity: Activity?) {
+        foregroundActivityRef = if (activity != null) WeakReference(activity) else null
+    }
+
+    private val SETTINGS_TILE_ACTIONS = listOf(
+        "com.android.settings.action.EXTRA_SETTINGS",
+        "com.android.settings.action.IA_SETTINGS",
+        "miui.intent.action.CARLINK_SETTINGS",
+        "com.miui.carlink.action.SETTINGS",
+        "com.miui.carlink.action.MAIN"
+    )
+
     private val CURATED_APPS = listOf(
-        // Major Chinese & global phone car-connectivity platforms
         CarLinkAppSpec(
             id = "carlife",
             name = "百度 CarLife+",
@@ -66,15 +90,18 @@ object CarLinkLauncher {
             category = "carlink",
             accentHex = "#F97316",
             iconText = "CW",
-            candidatePackages = listOf("com.miui.carlink", "com.xiaomi.carlink"),
+            candidatePackages = listOf("com.miui.carlink", "com.xiaomi.carlink", "com.xiaomi.ucar"),
             fallbackActivities = listOf(
-                "com.miui.carlink" to "com.xiaomi.carlink.ui.MainActivity",
-                "com.miui.carlink" to "com.miui.carlink.HomeActivity",
-                "com.miui.carlink" to "com.miui.carlink.ui.MainActivity",
-                "com.miui.carlink" to "com.miui.carlink.MainActivity",
+                // Prefer phone-side Settings / Connect / Guide entry points over Car-Display-only HomeActivity!
                 "com.miui.carlink" to "com.miui.carlink.setting.CarWithSettingActivity",
+                "com.miui.carlink" to "com.miui.carlink.ui.CarWithSettingActivity",
+                "com.miui.carlink" to "com.miui.carlink.ui.CarLinkSettingActivity",
+                "com.miui.carlink" to "com.miui.carlink.CarLinkSettingsActivity",
+                "com.miui.carlink" to "com.miui.carlink.ui.GuideActivity",
                 "com.miui.carlink" to "com.miui.carlink.connect.ConnectActivity",
-                "com.miui.carlink" to "com.miui.carlink.ui.GuideActivity"
+                "com.miui.carlink" to "com.xiaomi.carlink.ui.MainActivity",
+                "com.miui.carlink" to "com.miui.carlink.ui.MainActivity",
+                "com.miui.carlink" to "com.miui.carlink.MainActivity"
             )
         ),
         CarLinkAppSpec(
@@ -231,6 +258,60 @@ object CarLinkLauncher {
         )
     )
 
+    fun isXiaomiDevice(): Boolean {
+        val m = (Build.MANUFACTURER ?: "").lowercase()
+        val b = (Build.BRAND ?: "").lowercase()
+        return m.contains("xiaomi") || m.contains("redmi") || m.contains("poco") ||
+            b.contains("xiaomi") || b.contains("redmi") || b.contains("poco")
+    }
+
+    /**
+     * Checks MIUI/HyperOS OP_BACKGROUND_START_ACTIVITY (10021).
+     * Returns true if allowed or non-Xiaomi; false when explicitly denied on Xiaomi.
+     */
+    fun isMiuiBackgroundPopupAllowed(context: Context): Boolean {
+        if (!isXiaomiDevice()) return true
+        return try {
+            val ops = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val method = AppOpsManager::class.java.getMethod(
+                "checkOpNoThrow",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                String::class.java
+            )
+            val mode = method.invoke(ops, 10021, Process.myUid(), context.packageName) as Int
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    /**
+     * Opens Xiaomi MIUI/HyperOS Permission Editor directly so the user can grant "后台弹出界面".
+     */
+    fun openXiaomiBackgroundPopupSettings(context: Context): Boolean {
+        val candidates = listOf(
+            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+                putExtra("extra_pkgname", context.packageName)
+            },
+            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.AppPermissionsEditorActivity")
+                putExtra("extra_pkgname", context.packageName)
+            },
+            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                putExtra("extra_pkgname", context.packageName)
+            },
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = android.net.Uri.parse("package:${context.packageName}")
+            }
+        )
+        for (intent in candidates) {
+            if (tryStartOnMain(context, intent, "已打开权限页").first) return true
+        }
+        return false
+    }
+
     fun scanApps(context: Context): List<ResolvedCarLinkApp> {
         val pm = context.applicationContext.packageManager
         return CURATED_APPS.map { spec ->
@@ -255,45 +336,74 @@ object CarLinkLauncher {
     }
 
     fun launchApp(context: Context, packageName: String): Pair<Boolean, String> {
-        // Prefer active AccessibilityService context when available (more reliable for background start on HyperOS/MIUI)
-        val launchCtx = CarTouchAccessibilityService.instance ?: context.applicationContext
-        val pm = context.applicationContext.packageManager
+        val appCtx = context.applicationContext
+        val fgAct = foregroundActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+        val launchCtx: Context = fgAct ?: CarTouchAccessibilityService.instance ?: appCtx
+        val pm = appCtx.packageManager
         val spec = CURATED_APPS.firstOrNull { it.candidatePackages.contains(packageName) }
         val displayName = spec?.name ?: "应用"
+        val isCarWith = packageName == "com.miui.carlink" || packageName == "com.xiaomi.carlink" || packageName == "com.xiaomi.ucar"
 
-        // 1. Standard launcher intent
-        val launchIntent = pm.getLaunchIntentForPackage(packageName)
-        if (launchIntent != null) {
-            val res = tryStart(launchCtx, launchIntent, "已打开 $displayName")
-            if (res.first) return res
+        // Warn clearly if triggered from background on Xiaomi without OP_BACKGROUND_START_ACTIVITY (10021)
+        val launchedFromBg = (fgAct == null)
+        val bgPopupHint = if (launchedFromBg && !isMiuiBackgroundPopupAllowed(appCtx)) {
+            "（检测到小米未开「后台弹出界面」，请在手机 App 点「后台弹出」开启后再试）"
+        } else ""
+
+        // 1. Standard launcher intent (for normal apps like AMap, Bilibili, QQ Music, CarLife+)
+        if (!isCarWith) {
+            val launchIntent = pm.getLaunchIntentForPackage(packageName)
+            if (launchIntent != null) {
+                val res = tryStartOnMain(launchCtx, launchIntent, "已打开 $displayName$bgPopupHint")
+                if (res.first) return res
+            }
         }
 
-        // 2. Try curated fallback activities for OEM system CarLink modules
+        // 2. OEM Settings Tile Discovery (EXACT mechanism Xiaomi Settings -> 更多连接 -> CarWith uses!)
+        val settingsTileEntries = discoverSettingsTileActivities(pm, packageName)
+        for ((action, actName) in settingsTileEntries) {
+            val tileIntent = Intent(action).apply {
+                component = ComponentName(packageName, actName)
+            }
+            if (tryStartOnMain(launchCtx, tileIntent, "已打开 $displayName$bgPopupHint").first) {
+                return Pair(true, "已打开 $displayName$bgPopupHint")
+            }
+        }
+
+        // 3. Try launcher intent for CarWith as well (in case newer HyperOS builds added one)
+        if (isCarWith) {
+            val launchIntent = pm.getLaunchIntentForPackage(packageName)
+            if (launchIntent != null) {
+                val res = tryStartOnMain(launchCtx, launchIntent, "已打开 $displayName$bgPopupHint")
+                if (res.first) return res
+            }
+        }
+
+        // 4. Try curated phone-UI fallback activities (preferring Setting/Guide/Connect over Car-Display stubs!)
         if (spec != null) {
             for ((pkg, act) in spec.fallbackActivities) {
                 if (!isActivityCallable(pm, pkg, act)) continue
-                val explicit = Intent().apply {
+                val explicit = Intent(Intent.ACTION_MAIN).apply {
                     component = ComponentName(pkg, act)
                 }
-                if (tryStart(launchCtx, explicit, "已打开 $displayName").first) {
-                    return Pair(true, "已打开 $displayName")
+                if (tryStartOnMain(launchCtx, explicit, "已打开 $displayName$bgPopupHint").first) {
+                    return Pair(true, "已打开 $displayName$bgPopupHint")
                 }
             }
         }
 
-        // 3. Dynamically inspect all exported activities in AndroidManifest via GET_ACTIVITIES
-        // Crucial for Xiaomi CarWith (com.miui.carlink), Huawei HiCar, OPPO Car+, vivo Jovi which have no launcher icon!
-        val exportedCandidates = discoverExportedActivities(pm, packageName)
+        // 5. Inspect AndroidManifest activities with GET_ACTIVITIES | GET_META_DATA and smart Phone-UI ranking
+        val exportedCandidates = discoverExportedActivities(pm, packageName, preferSettingsUi = isCarWith)
         for (actName in exportedCandidates) {
             val explicit = Intent().apply {
                 component = ComponentName(packageName, actName)
             }
-            if (tryStart(launchCtx, explicit, "已打开 $displayName").first) {
-                return Pair(true, "已打开 $displayName")
+            if (tryStartOnMain(launchCtx, explicit, "已打开 $displayName$bgPopupHint").first) {
+                return Pair(true, "已打开 $displayName$bgPopupHint")
             }
         }
 
-        // 4. Try resolving any MAIN or VIEW activity declared for that package
+        // 6. Resolve any MAIN or VIEW activity declared for that package
         for (action in listOf(Intent.ACTION_MAIN, Intent.ACTION_VIEW)) {
             try {
                 val intent = Intent(action).apply { `package` = packageName }
@@ -304,36 +414,78 @@ object CarLinkLauncher {
                     val explicit = Intent(action).apply {
                         component = ComponentName(info.packageName, info.name)
                     }
-                    if (tryStart(launchCtx, explicit, "已打开 $displayName").first) {
-                        return Pair(true, "已打开 $displayName")
+                    if (tryStartOnMain(launchCtx, explicit, "已打开 $displayName$bgPopupHint").first) {
+                        return Pair(true, "已打开 $displayName$bgPopupHint")
                     }
                 }
             } catch (_: Exception) {}
         }
 
-        // 5. Xiaomi CarWith graceful fallback: open system "更多连接" settings page where CarWith lives
-        if (packageName == "com.miui.carlink" || packageName == "com.xiaomi.carlink") {
-            val xiaomiSettingsFallbacks = listOf(
+        // 7. Xiaomi CarWith graceful fallback: open HyperOS "更多连接" Settings page directly!
+        if (isCarWith) {
+            val xiaomiFallbacks = listOf(
                 Intent("miui.intent.action.CARLINK_SETTINGS"),
+                Intent().apply {
+                    component = ComponentName("com.android.settings", "com.android.settings.SubSettings")
+                    putExtra(":settings:show_fragment", "com.android.settings.connection.MoreConnectivitySettings")
+                },
                 Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.Settings\$MoreConnectivitySettingsActivity")),
+                Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.Settings\$MiuiMoreConnectivitySettingsActivity")),
                 Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.Settings\$WirelessSettingsActivity")),
-                Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS)
+                Intent(Settings.ACTION_WIRELESS_SETTINGS)
             )
-            for (fallback in xiaomiSettingsFallbacks) {
-                if (tryStart(launchCtx, fallback, "已打开系统「更多连接」").first) {
-                    return Pair(true, "已跳转系统「更多连接」，请点击 CarWith 进入（若从车机点击无响应，请在小米权限管理开启「后台弹出界面」）")
+            for (fallback in xiaomiFallbacks) {
+                if (tryStartOnMain(launchCtx, fallback, "已跳转系统「更多连接」").first) {
+                    return Pair(true, "已打开系统「更多连接」，请点 CarWith 进入$bgPopupHint")
                 }
             }
         }
 
-        return Pair(false, "无法直接拉起 $displayName（小米手机若在车机端触发，请先在应用权限管理开启「后台弹出界面」）")
+        return Pair(false, "无法拉起 $displayName$bgPopupHint")
     }
 
-    fun inspectExportedActivitiesJson(context: Context, packageName: String): JSONArray {
-        val pm = context.applicationContext.packageManager
-        val arr = JSONArray()
-        discoverExportedActivities(pm, packageName).forEach { arr.put(it) }
-        return arr
+    fun inspectPackageJson(context: Context, packageName: String): JSONObject {
+        val appCtx = context.applicationContext
+        val pm = appCtx.packageManager
+        val isCarWith = packageName == "com.miui.carlink" || packageName == "com.xiaomi.carlink" || packageName == "com.xiaomi.ucar"
+        val tileArr = JSONArray()
+        discoverSettingsTileActivities(pm, packageName).forEach { (act, cls) ->
+            tileArr.put(JSONObject().put("action", act).put("activity", cls))
+        }
+        val expArr = JSONArray()
+        discoverExportedActivities(pm, packageName, preferSettingsUi = isCarWith).forEach { expArr.put(it) }
+        return JSONObject().apply {
+            put("packageName", packageName)
+            put("installed", isPackageInstalled(pm, packageName))
+            put("isXiaomi", isXiaomiDevice())
+            put("miuiBackgroundPopupAllowed", isMiuiBackgroundPopupAllowed(appCtx))
+            put("settingsTileActivities", tileArr)
+            put("exportedActivities", expArr)
+        }
+    }
+
+    private fun discoverSettingsTileActivities(pm: PackageManager, packageName: String): List<Pair<String, String>> {
+        val results = mutableListOf<Pair<String, String>>()
+        val seen = mutableSetOf<String>()
+        for (action in SETTINGS_TILE_ACTIONS) {
+            try {
+                val query = Intent(action).apply { `package` = packageName }
+                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(query, PackageManager.ResolveInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(query, PackageManager.GET_META_DATA)
+                }
+                for (ri in list) {
+                    val info = ri.activityInfo ?: continue
+                    if (!info.exported || !info.enabled || !info.permission.isNullOrBlank()) continue
+                    if (seen.add(info.name)) {
+                        results.add(Pair(action, info.name))
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+        return results
     }
 
     private fun isActivityCallable(pm: PackageManager, pkg: String, className: String): Boolean {
@@ -345,21 +497,23 @@ object CarLinkLauncher {
         }
     }
 
-    private fun discoverExportedActivities(pm: PackageManager, packageName: String): List<String> {
+    private fun discoverExportedActivities(
+        pm: PackageManager,
+        packageName: String,
+        preferSettingsUi: Boolean = false
+    ): List<String> {
         return try {
+            val flags = PackageManager.GET_ACTIVITIES or PackageManager.GET_META_DATA
             val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(
-                    packageName,
-                    PackageManager.PackageInfoFlags.of(PackageManager.GET_ACTIVITIES.toLong())
-                )
+                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
             } else {
                 @Suppress("DEPRECATION")
-                pm.getPackageInfo(packageName, PackageManager.GET_ACTIVITIES)
+                pm.getPackageInfo(packageName, flags)
             }
             val activities = pkgInfo.activities ?: return emptyList()
             activities.mapIndexedNotNull { idx, info ->
                 if (!info.exported || !info.enabled || !info.permission.isNullOrBlank()) return@mapIndexedNotNull null
-                Pair(info.name, scoreActivityName(info.name, idx))
+                Pair(info.name, scoreActivityInfo(info, idx, preferSettingsUi))
             }
                 .sortedByDescending { it.second }
                 .map { it.first }
@@ -368,41 +522,75 @@ object CarLinkLauncher {
         }
     }
 
-    private fun scoreActivityName(fullName: String, manifestIndex: Int): Int {
+    private fun scoreActivityInfo(info: ActivityInfo, manifestIndex: Int, preferSettingsUi: Boolean): Int {
+        val fullName = info.name
         val simple = fullName.substringAfterLast('.').lowercase()
         val lower = fullName.lowercase()
         var score = 50 - manifestIndex.coerceAtMost(30)
 
-        // Strongly prefer main / home / settings / connect entry points
-        if (simple == "mainactivity" || simple == "homeactivity") score += 120
-        if (simple.contains("carwith") || simple.contains("carlink")) score += 70
-        if (simple.contains("main") || simple.contains("home")) score += 60
-        if (simple.contains("setting") || simple.contains("guide") || simple.contains("connect")) score += 45
-        if (simple.contains("index") || simple.contains("entry") || simple.contains("portal") || simple.contains("launch")) score += 40
-        if (simple.contains("splash")) score += 15
+        // Activities registered with Settings category meta-data are the REAL phone Settings entries!
+        val hasSettingsMeta = info.metaData?.containsKey("com.android.settings.category") == true ||
+            info.metaData?.containsKey("com.android.settings.title") == true
+        if (hasSettingsMeta) score += 250
 
-        // Deprioritize helper, dialog, debug, permission, overlay, share, webview or secondary activities
+        if (preferSettingsUi) {
+            // For Xiaomi CarWith: phone-side Settings/Connect/Guide UI wins; Car-Display dashboard stubs lose!
+            if (simple.contains("setting") || simple.contains("guide") || simple.contains("connect") || simple.contains("pair")) score += 130
+            if (simple.contains("phone") || simple.contains("portal") || simple.contains("carwith")) score += 85
+            if (simple == "mainactivity") score += 45
+            if (simple == "homeactivity" || lower.contains("cardisplay") || lower.contains("carscreen") || lower.contains("projection") || lower.contains("virtual") || lower.contains("launcher")) {
+                score -= 110
+            }
+        } else {
+            if (simple == "mainactivity" || simple == "homeactivity") score += 120
+            if (simple.contains("carwith") || simple.contains("carlink")) score += 70
+            if (simple.contains("main") || simple.contains("home")) score += 60
+            if (simple.contains("setting") || simple.contains("guide") || simple.contains("connect")) score += 45
+        }
+
+        if (simple.contains("index") || simple.contains("entry")) score += 35
+
         val badKeywords = listOf(
             "dialog", "permission", "debug", "test", "transparent", "proxy", "bridge",
             "share", "auth", "oauth", "webview", "webactivity", "about", "privacy",
             "feedback", "protocol", "error", "notification", "overlay", "float",
-            "popup", "picker", "select", "voice", "music", "map", "call", "phone",
-            "update", "upgrade", "log", "dump", "demo", "mock", "stub"
+            "popup", "picker", "select", "voice", "music", "map", "call", "phonecall",
+            "update", "upgrade", "log", "dump", "demo", "mock", "stub", "empty", "ble", "nfc", "qr"
         )
         for (kw in badKeywords) {
-            if (lower.contains(kw)) score -= 90
+            if (lower.contains(kw)) score -= 95
         }
         return score
     }
 
-    private fun tryStart(context: Context, intent: Intent, okMsg: String): Pair<Boolean, String> {
-        return try {
+    private fun tryStartOnMain(context: Context, intent: Intent, okMsg: String): Pair<Boolean, String> {
+        if (context !is Activity) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            context.startActivity(intent)
-            Pair(true, okMsg)
-        } catch (e: Exception) {
-            Pair(false, e.message ?: "启动失败")
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return try {
+                context.startActivity(intent)
+                Pair(true, okMsg)
+            } catch (e: Exception) {
+                Pair(false, e.message ?: "启动失败")
+            }
+        }
+        var result = Pair(false, "启动超时")
+        val latch = CountDownLatch(1)
+        mainHandler.post {
+            result = try {
+                context.startActivity(intent)
+                Pair(true, okMsg)
+            } catch (e: Exception) {
+                Pair(false, e.message ?: "启动失败")
+            } finally {
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(1200L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {}
+        return result
     }
 
     private fun isPackageInstalled(pm: PackageManager, packageName: String): Boolean {

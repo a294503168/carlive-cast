@@ -8,7 +8,7 @@
   <script src="vendor/hls.min.js" defer></script>
   <script src="app.js" defer></script>
 </head>
-<body class="layout-home stage-wallpaper">
+<body class="layout-split stage-wallpaper">
   <!-- Ambient cockpit backdrop (obsidian-teal night / ceramic-white day) -->
   <div class="ambient-bg" aria-hidden="true">
     <div class="ambient-orb orb-teal"></div>
@@ -16,136 +16,111 @@
     <div class="ambient-orb orb-amber"></div>
   </div>
 
-  <!-- Top Floating Cockpit Dock (Shown ONLY in split / mirror-only / video-only; NEVER shown on home or pure wallpaper) -->
-  <header id="topDock" class="top-dock glass-pill" role="banner">
-    <div class="dock-brand" id="brandBadge" title="极屏投屏 Live (MIT Open Source)">
-      <span class="brand-logo" aria-hidden="true">
-        <svg viewBox="0 0 28 28" width="20" height="20" fill="none">
-          <defs>
-            <linearGradient id="clGrad" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#2dd4bf"/>
-              <stop offset="55%" stop-color="#f8fafc"/>
-              <stop offset="100%" stop-color="#38bdf8"/>
-            </linearGradient>
-          </defs>
-          <rect x="2" y="2" width="24" height="24" rx="7" stroke="url(#clGrad)" stroke-width="2.2" fill="rgba(10,16,24,0.82)"/>
-          <path d="M8.5 9.5L13 18.5L19.5 9.5" stroke="url(#clGrad)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-          <circle cx="19.5" cy="18.5" r="2" fill="#2dd4bf"/>
-        </svg>
-      </span>
-      <span class="brand-name">极屏投屏</span>
-    </div>
+  <!-- Non-intrusive Auto-Fullscreen First-Touch Hint (Only shown if browser requires first tap for fullscreen) -->
+  <div id="autoFsHint" class="auto-fs-hint glass-pill hidden" role="status">
+    <span>⛶ 轻点屏幕任意处自动进入全屏</span>
+  </div>
 
-    <div class="dock-divider"></div>
-
-    <!-- 5 Clean Non-Overlapping Cockpit Views: Home / Split / Mirror / Video / Wallpaper -->
-    <nav class="mode-segment" aria-label="视图模式">
-      <button class="seg-btn active" data-layout="home" title="模块化车机主页">主页</button>
-      <button class="seg-btn" data-layout="split" title="左贴边手机镜像 + 右侧视窗">双屏</button>
-      <button class="seg-btn" data-layout="mirror-only" title="全屏手机屏幕镜像">镜像</button>
-      <button class="seg-btn" data-layout="video-only" title="独立全屏视频播放器">视频</button>
-      <button class="seg-btn" data-layout="wallpaper-only" title="纯净动态壁纸（默认零控件，点击右侧呼出调节）">壁纸</button>
-    </nav>
-
-    <div class="dock-divider"></div>
-
-    <div class="dock-actions">
-      <button id="btnTheme" class="icon-pill-btn" title="切换夜间/日间主题">
-        <span class="btn-ico" id="themeIcon">☾</span>
-        <span class="btn-lbl" id="themeLabel">夜间</span>
-      </button>
-      <button id="btnSettings" class="icon-pill-btn" title="投屏参数、60Hz与开源声明">
-        <span class="btn-ico">⚙</span>
-        <span class="btn-lbl">设置</span>
-      </button>
-      <button id="btnPageFullscreen" class="icon-pill-btn accent-btn" title="整页浏览器全屏">
-        <span class="btn-ico" id="pageFsIcon">⛶</span>
-        <span class="btn-lbl" id="pageFsLabel">全屏</span>
-      </button>
-    </div>
-  </header>
-
-  <!-- Subtle pull handle when top dock is hidden (split / mirror-only / video-only only) -->
-  <button id="dockRevealHandle" class="dock-reveal-handle" title="显示顶部导航栏" aria-label="显示导航栏">
-    <span></span>
+  <!-- ==================== SOLE MASTER CONTROL: LEFT VERTICAL RAIL <-> BOTTOM-LEFT FLOATING ORB ==================== -->
+  <!-- Bottom-Left Floating Orb (Shown when Left Master Rail is shrunk; 72x72px automotive touch target) -->
+  <button id="cockpitOrb" class="cockpit-orb glass-pill" title="展开左侧主控菜单" aria-label="展开左侧主控菜单">
+    <span class="orb-ring" aria-hidden="true"></span>
+    <svg class="orb-logo" viewBox="0 0 28 28" width="32" height="32" fill="none">
+      <defs>
+        <linearGradient id="orbGrad" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#2dd4bf"/>
+          <stop offset="55%" stop-color="#f8fafc"/>
+          <stop offset="100%" stop-color="#38bdf8"/>
+        </linearGradient>
+      </defs>
+      <path d="M7.5 9L13 19.5L20.5 9" stroke="url(#orbGrad)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="20.5" cy="19.5" r="2.5" fill="#2dd4bf"/>
+    </svg>
+    <span id="orbStatusDot" class="orb-status-dot connecting"></span>
   </button>
 
-  <!-- ==================== UNIFIED COCKPIT SHELL ==================== -->
+  <!-- Expanded Floating Left Vertical Master Rail (Shrinks smoothly to Bottom-Left Orb!) -->
+  <aside id="cockpitRail" class="cockpit-rail glass-card open" aria-label="车机左侧主控栏">
+    <div class="rail-top">
+      <div class="rail-clock" id="railClock">13:17</div>
+      <div class="rail-status">
+        <span class="status-dot connecting" id="railStatusDot"></span>
+        <span id="railStatusLabel">待连</span>
+      </div>
+    </div>
+
+    <nav class="rail-nav" aria-label="座舱视图切换">
+      <button class="rail-btn active" data-layout="split" title="左贴边手机镜像 + 右侧壁纸/视频">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+          <line x1="9.5" y1="4" x2="9.5" y2="20"></line>
+        </svg>
+        <span>双屏</span>
+      </button>
+      <button class="rail-btn" data-layout="mirror-only" title="全屏手机屏幕镜像">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="6" y="2.5" width="12" height="19" rx="2.5"></rect>
+          <line x1="10" y1="18" x2="14" y2="18"></line>
+        </svg>
+        <span>镜像</span>
+      </button>
+      <button class="rail-btn" data-layout="video-only" title="独立视频播放器（手机视频 / 直播 / DLNA）">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="7 5 19 12 7 19 7 5"></polygon>
+        </svg>
+        <span>视频</span>
+      </button>
+      <button class="rail-btn" data-layout="wallpaper-only" title="纯净动态壁纸（零控件，点击屏幕右侧调出）">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+          <circle cx="9" cy="10" r="2"></circle>
+          <path d="M21 16l-5-5-6 6-3-3-4 4"></path>
+        </svg>
+        <span>壁纸</span>
+      </button>
+      <button id="btnRailCarLink" class="rail-btn action-btn" title="手机车联应用与后台音乐快捷面板">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="2"></rect>
+          <rect x="14" y="3" width="7" height="7" rx="2"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="2"></rect>
+          <rect x="14" y="14" width="7" height="7" rx="2"></rect>
+        </svg>
+        <span>车联</span>
+      </button>
+    </nav>
+
+    <div class="rail-bottom-grid">
+      <button id="btnRailTheme" class="rail-mini-btn" title="切换夜间/日间">
+        <span id="railThemeIcon">☾</span>
+      </button>
+      <button id="btnRailSettings" class="rail-mini-btn" title="投屏参数、60Hz 与自动全屏设置">⚙</button>
+      <button id="btnRailFullscreen" class="rail-mini-btn accent" title="整页全屏 / 退出全屏">
+        <span id="railFsIcon">⛶</span>
+      </button>
+      <button id="btnRailShrink" class="rail-mini-btn" title="缩小到左下角悬浮球">↙</button>
+    </div>
+  </aside>
+
+  <!-- ==================== UNIFIED FULL-BLEED COCKPIT STAGE ==================== -->
   <div id="cockpitShell" class="cockpit-shell">
-
-    <!-- Compact Left Vertical Cockpit Rail (Visible ONLY on Modular Home Screen) -->
-    <aside id="cockpitRail" class="cockpit-rail glass-card" aria-label="车机主导航栏">
-      <div class="rail-top">
-        <div class="rail-clock" id="railClock">13:06</div>
-        <div class="rail-status">
-          <span class="status-dot connecting" id="railStatusDot"></span>
-          <span id="railStatusLabel">待连</span>
-        </div>
-      </div>
-
-      <nav class="rail-nav" aria-label="座舱视图切换">
-        <button class="rail-btn active" data-layout="home" title="车机模块化主页">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="7" height="9" rx="2"></rect>
-            <rect x="14" y="3" width="7" height="5" rx="2"></rect>
-            <rect x="14" y="12" width="7" height="9" rx="2"></rect>
-            <rect x="3" y="16" width="7" height="5" rx="2"></rect>
-          </svg>
-          <span>主页</span>
-        </button>
-        <button class="rail-btn" data-layout="split" title="左贴边投屏 + 右侧视窗">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
-            <line x1="9.5" y1="4" x2="9.5" y2="20"></line>
-          </svg>
-          <span>双屏</span>
-        </button>
-        <button class="rail-btn" data-layout="mirror-only" title="全屏手机屏幕镜像">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="6" y="2.5" width="12" height="19" rx="2.5"></rect>
-            <line x1="10" y1="18" x2="14" y2="18"></line>
-          </svg>
-          <span>镜像</span>
-        </button>
-        <button class="rail-btn" data-layout="video-only" title="独立视频播放器（手机视频/直播/DLNA）">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="7 5 19 12 7 19 7 5"></polygon>
-          </svg>
-          <span>视频</span>
-        </button>
-        <button class="rail-btn" data-layout="wallpaper-only" title="纯净动态壁纸（零控件，点击屏幕右侧调出）">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="4" width="18" height="16" rx="3"></rect>
-            <circle cx="9" cy="10" r="2"></circle>
-            <path d="M21 16l-5-5-6 6-3-3-4 4"></path>
-          </svg>
-          <span>壁纸</span>
-        </button>
-      </nav>
-
-      <div class="rail-bottom">
-        <button id="btnRailTheme" class="rail-mini-btn" title="切换夜间/日间">
-          <span id="railThemeIcon">☾</span>
-        </button>
-        <button id="btnRailSettings" class="rail-mini-btn" title="设置与开源声明">⚙</button>
-        <button id="btnRailFullscreen" class="rail-mini-btn accent" title="整页全屏">⛶</button>
-      </div>
-    </aside>
-
-    <!-- Main Adaptive Stage (Seamlessly switches across all 5 views without breaking streams) -->
     <main id="cockpitStage" class="cockpit-stage">
 
-      <!-- ==================== PHONE SCREEN MIRROR MODULE (Auto-Hide HUD + Secondary Menu) ==================== -->
+      <!-- ==================== LEFT / FLOATING PHONE SCREEN MIRROR MODULE ==================== -->
       <section id="mirrorPanel" class="mirror-panel" aria-label="手机投屏模块">
-        <!-- Subtle Edge Reveal Handles (Shown ONLY when mirror HUD is auto-hidden) -->
-        <button id="mirrorRevealTop" class="mirror-edge-reveal reveal-top" title="呼出投屏控制栏" aria-label="呼出投屏顶部控制栏">
+        <!-- Oversized Edge Reveal Handles (Shown ONLY when mirror HUD is auto-hidden) -->
+        <button id="mirrorRevealTop" class="mirror-edge-reveal reveal-top" title="呼出投屏顶部控制栏" aria-label="呼出投屏顶部控制栏">
           <span></span>
         </button>
         <button id="mirrorRevealBottom" class="mirror-edge-reveal reveal-bottom" title="呼出手机导航按键" aria-label="呼出投屏底部导航栏">
           <span></span>
         </button>
 
-        <!-- Top Floating Status & Window Bar (Auto-Hides Cleanly; Draggable in Free-Float Mode) -->
+        <!-- Single-App Background Paused Notice (Shown ONLY when Android 14+ hides captured single app) -->
+        <div id="mirrorBgPausedBanner" class="mirror-bg-paused-banner glass-pill hidden" role="status">
+          <span>⚠ 单应用切后台已被系统暂停渲染 · 挂小米「迷你小窗」或用「视频直推」可不中断</span>
+        </div>
+
+        <!-- Top Floating Status & Window Bar (Auto-Hides Cleanly; Oversized Car Buttons!) -->
         <div id="mirrorDragBar" class="panel-hud hud-top mirror-hud-top">
           <div class="status-pill glass-pill">
             <span id="mirrorStatusDot" class="status-dot connecting"></span>
@@ -153,21 +128,21 @@
             <span id="mirrorMetrics" class="metrics-text"></span>
           </div>
           <div class="mirror-top-actions">
-            <button id="btnMirrorFloatTop" class="round-glass-btn compact" title="切换自由浮窗 / 停靠" aria-label="自由浮窗">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <button id="btnMirrorFloatTop" class="round-glass-btn" title="切换自由浮窗 / 停靠" aria-label="自由浮窗">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="3" width="18" height="18" rx="3"></rect>
                 <rect x="11" y="11" width="8" height="8" rx="1.5" fill="currentColor" fill-opacity="0.25"></rect>
               </svg>
             </button>
-            <button id="btnMirrorMore" class="round-glass-btn compact" title="更多画面与贴边选项（二级菜单）" aria-label="投屏二级菜单">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-                <circle cx="5" cy="12" r="1.4" fill="currentColor"></circle>
-                <circle cx="12" cy="12" r="1.4" fill="currentColor"></circle>
-                <circle cx="19" cy="12" r="1.4" fill="currentColor"></circle>
+            <button id="btnMirrorMore" class="round-glass-btn" title="更多画面与贴边选项（二级菜单）" aria-label="投屏二级菜单">
+              <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <circle cx="5" cy="12" r="1.6" fill="currentColor"></circle>
+                <circle cx="12" cy="12" r="1.6" fill="currentColor"></circle>
+                <circle cx="19" cy="12" r="1.6" fill="currentColor"></circle>
               </svg>
             </button>
-            <button id="btnMirrorFullscreenTop" class="round-glass-btn compact" title="投屏独立全屏" aria-label="投屏独立全屏">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <button id="btnMirrorFullscreenTop" class="round-glass-btn" title="投屏独立全屏" aria-label="投屏独立全屏">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="15 3 21 3 21 9"></polyline>
                 <polyline points="9 21 3 21 3 15"></polyline>
                 <line x1="21" y1="3" x2="14" y2="10"></line>
@@ -181,7 +156,7 @@
         <div id="mirrorMoreMenu" class="mirror-more-menu glass-card hidden" role="menu" aria-label="投屏二级菜单">
           <div class="more-menu-head">
             <span>投屏画面与贴边</span>
-            <button id="btnCloseMirrorMore" class="round-glass-btn tiny" title="关闭">✕</button>
+            <button id="btnCloseMirrorMore" class="round-glass-btn small" title="关闭">✕</button>
           </div>
 
           <div class="more-menu-group">
@@ -193,7 +168,7 @@
           </div>
 
           <div class="more-menu-group">
-            <div class="more-menu-label">窗口贴边与位置</div>
+            <div class="more-menu-label">窗口贴边与方向</div>
             <div class="more-grid-btns">
               <button id="btnMoreAutoWidth" class="more-action-btn">贴合手机比例</button>
               <button id="btnMoreEdgeSplit" class="more-action-btn">左贴边双屏</button>
@@ -211,7 +186,7 @@
               <button id="btnMoreFreeze" class="more-action-btn">
                 <span id="mirrorFreezeLabel">冻结画面</span>
               </button>
-              <button id="btnMoreOpenSettings" class="more-action-btn accent-soft">⚙ 分辨率/60Hz</button>
+              <button id="btnMoreOpenSettings" class="more-action-btn accent-soft">⚙ 参数设置</button>
             </div>
           </div>
         </div>
@@ -222,23 +197,6 @@
           <img id="mirrorMjpeg" class="mirror-mjpeg hidden" alt="手机实时画面" />
           <div id="touchRippleLayer" class="touch-ripple-layer" aria-hidden="true"></div>
 
-          <!-- CarLink App Launcher Popover (inside mirror module) -->
-          <div id="carLinkSheet" class="carlink-sheet glass-card hidden" aria-label="手机车联应用启动器">
-            <div class="carlink-header">
-              <div>
-                <div class="carlink-title">手机车联与应用</div>
-                <div class="carlink-sub" id="carLinkTouchBadge">反向触控检测中…</div>
-              </div>
-              <div class="carlink-header-btns">
-                <button id="btnRefreshCarLink" class="mini-pill-btn" title="重新扫描手机应用">↻</button>
-                <button id="btnCloseCarLink" class="round-glass-btn tiny" title="关闭">✕</button>
-              </div>
-            </div>
-            <div id="carLinkAppGrid" class="carlink-grid">
-              <div class="empty-hint">正在读取手机已装车联应用…</div>
-            </div>
-          </div>
-
           <!-- Standby / Waiting Overlay -->
           <div id="mirrorStandby" class="mirror-standby">
             <div class="standby-card glass-card">
@@ -248,7 +206,7 @@
               </div>
               <h2 class="standby-title">手机屏幕镜像模块</h2>
               <p class="standby-desc" id="standbyDesc">
-                在手机端点击<strong>开始屏幕镜像</strong>（支持小米单应用或整屏）；或直接用视频软件点 TV 图标<strong>视频直推</strong>。
+                在手机端点击<strong>开始屏幕镜像</strong>（单应用后台防暂停请挂小米迷你小窗）；或用视频 App 点 TV 图标<strong>视频直推</strong>。
               </p>
               <div class="standby-info-grid">
                 <div class="info-chip">
@@ -269,13 +227,13 @@
           </div>
         </div>
 
-        <!-- Bottom Single-Row Slim Navigation Bar (Auto-Hides Cleanly; Zero Duplicate View Controls!) -->
+        <!-- Bottom Single-Row Oversized Navigation Bar (Auto-Hides Cleanly!) -->
         <div class="panel-hud hud-bottom mirror-hud-bottom">
           <div class="control-pill glass-pill nav-touch-pill">
             <button id="btnNavBack" class="ctrl-btn nav-btn" title="手机返回键">← 返回</button>
             <button id="btnNavHome" class="ctrl-btn nav-btn" title="手机主页键">⌂ 主页</button>
             <button id="btnNavRecents" class="ctrl-btn nav-btn" title="手机多任务">任务</button>
-            <button id="btnCarLinkApps" class="ctrl-btn carlink-btn" title="一键启动 CarLife+/CarWith/HiCar/导航">车联</button>
+            <button id="btnCarLinkApps" class="ctrl-btn carlink-btn" title="打开手机车联与应用">车联</button>
             <button id="btnToggleTouch" class="ctrl-btn touch-btn" title="开关车机反向触控手机">
               <span id="touchBtnLabel">触控</span>
             </button>
@@ -284,25 +242,23 @@
 
         <!-- Bottom-Right Corner Free-Resize Handle (Active in Free-Float mode) -->
         <div id="mirrorCornerResizer" class="mirror-corner-resizer" title="拖动自由调整投屏长宽（自动同步分辨率）" aria-label="自由调整投屏窗口大小">
-          <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <svg viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
             <line x1="15" y1="5" x2="5" y2="15"></line>
             <line x1="15" y1="10" x2="10" y2="15"></line>
           </svg>
         </div>
       </section>
 
-      <!-- ==================== DRAGGABLE SPLIT HANDLE (Home & Split Views) ==================== -->
+      <!-- ==================== DRAGGABLE SPLIT HANDLE (Split View Only) ==================== -->
       <div id="splitResizer" class="split-resizer" role="separator" aria-orientation="vertical" title="拖动调整左侧投屏宽度（双击自动贴合手机比例）">
         <div class="resizer-pill"></div>
       </div>
 
-      <!-- ==================== RIGHT WORKSPACE (Stage + Properly Proportioned Modular Home Cards) ==================== -->
+      <!-- ==================== RIGHT WORKSPACE: PURE WALLPAPER STAGE OR DEDICATED VIDEO STAGE ==================== -->
       <div id="rightWorkspace" class="right-workspace">
-
-        <!-- Unified Stage Container (Cleanly separates Wallpaper Stage vs Video Stage!) -->
         <section id="playerPanel" class="player-panel" aria-label="壁纸与视频展示区">
 
-          <!-- VIDEO-ONLY Top Floating Bar (NEVER visible in Wallpaper mode; Auto-hides during playback) -->
+          <!-- VIDEO-ONLY Top Floating Bar (NEVER displayed in Wallpaper mode; Auto-hides cleanly) -->
           <div id="videoHudTop" class="panel-hud hud-top video-hud-top">
             <div id="nowPlayingPill" class="now-playing-pill glass-pill">
               <span id="playerSourceBadge" class="source-badge">视频</span>
@@ -311,53 +267,51 @@
 
             <div class="player-top-actions">
               <button id="btnToggleDrawer" class="glass-action-btn" title="展开/收起视频片单">
-                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
                   <line x1="4" y1="6" x2="20" y2="6"></line>
                   <line x1="4" y1="12" x2="15" y2="12"></line>
                   <line x1="4" y1="18" x2="20" y2="18"></line>
                 </svg>
                 <span>片单</span>
               </button>
-              <button id="btnStopVideo" class="round-glass-btn compact" title="关闭视频并返回壁纸" aria-label="停止视频">✕</button>
+              <button id="btnStopVideo" class="round-glass-btn" title="关闭视频" aria-label="关闭视频">✕</button>
             </div>
           </div>
 
-          <!-- Stage Viewport: Separated Wallpaper Layers (z 0..3) & Video Layers (z 4..7) -->
+          <!-- Unified Viewport: Separated Wallpaper Layers (Zero Playback Controls!) & Video Layers -->
           <div id="playerViewport" class="player-viewport fit-contain">
-            <!-- WALLPAPER LAYERS -->
+            <!-- WALLPAPER LAYERS (Pure Ambient Art + Clock, ZERO Play/Pause/Prev/Next Controls!) -->
             <canvas id="wallpaperCanvas" class="wallpaper-canvas"></canvas>
             <video id="wallpaperVideo" class="wallpaper-media hidden" loop muted playsinline webkit-playsinline></video>
             <img id="wallpaperImage" class="wallpaper-media hidden" alt="车载动态壁纸" />
-            <!-- Pure Black (#000) / Pure White (#fff) Outermost Edge Transition -->
             <div id="wallpaperEdgeFade" class="wallpaper-edge-fade" aria-hidden="true"></div>
-            <!-- Adjustable Dark Dimming Mask for Time/Brightness Eye Comfort -->
             <div id="wallpaperDimMask" class="wallpaper-dim-mask" aria-hidden="true"></div>
 
-            <!-- Pure Cockpit Clock HUD (Adjustable Size via --clock-scale, Zero Filename, Zero Floating Controls) -->
+            <!-- Adjustable-Size Pure Cockpit Clock HUD -->
             <div id="cockpitClockHud" class="cockpit-clock-hud">
-              <div class="clock-time" id="hudClockTime">13:06</div>
+              <div class="clock-time" id="hudClockTime">13:17</div>
               <div class="clock-meta" id="hudClockMeta">
-                <span id="hudClockDate">12月26日 星期六</span>
+                <span id="hudClockDate">12月30日 星期三</span>
               </div>
             </div>
 
             <!-- VIDEO LAYERS -->
             <video id="mediaVideo" class="media-video hidden" playsinline webkit-playsinline preload="auto" referrerpolicy="no-referrer"></video>
 
-            <!-- Dedicated Empty State for Standalone Video Mode (Shown ONLY in video-only when no video active) -->
+            <!-- Dedicated Empty State for Standalone Video Mode -->
             <div id="videoEmptyState" class="video-empty-state hidden">
               <div class="video-empty-card glass-card">
                 <div class="video-empty-badge">
                   <span class="status-dot connected"></span>
                   <span>DLNA 视频直推接收就绪 · 极屏影音 · 车载</span>
                 </div>
-                <h2 class="video-empty-title">车载视频播放器</h2>
+                <h2 class="video-empty-title">车载独立视频播放器</h2>
                 <p class="video-empty-desc">
-                  支持手机本地视频、M3U8/MP4 直播链接，以及 B站/腾讯/爱奇艺/优酷 TV 图标直推（手机断联依然独立续播）。
+                  支持手机视频、M3U8/MP4 直播链接，以及 B站/腾讯/爱奇艺/优酷 TV 图标直推（手机断联仍独立续播）。
                 </p>
                 <div class="video-empty-actions">
                   <button id="btnEmptyOpenPhone" class="primary-pill-btn">打开手机视频</button>
-                  <button id="btnEmptyOpenStreams" class="ghost-pill-btn">直播 / 网络链接</button>
+                  <button id="btnEmptyOpenStreams" class="ghost-pill-btn">直播 / 链接</button>
                   <label class="ghost-pill-btn file-pick-btn">
                     车机本地选片
                     <input id="localFileInputEmpty" type="file" accept="video/*,audio/*" multiple hidden />
@@ -385,7 +339,7 @@
             </div>
           </div>
 
-          <!-- VIDEO-ONLY Bottom Frosted Control Bar (NEVER shown on Wallpaper; Auto-hides cleanly) -->
+          <!-- VIDEO-ONLY Bottom Frosted Control Bar (NEVER shown on Wallpaper; Oversized Car Buttons!) -->
           <div id="videoHudBottom" class="panel-hud hud-bottom video-hud-bottom">
             <div class="video-control-bar glass-pill">
               <div class="seek-row" id="seekRow">
@@ -421,14 +375,14 @@
             </div>
           </div>
 
-          <!-- VIDEO-ONLY Slide-Over Playlist Drawer (Wallpapers completely separated!) -->
+          <!-- VIDEO-ONLY Slide-Over Playlist Drawer (Zero Wallpaper Mixing!) -->
           <aside id="playlistDrawer" class="playlist-drawer glass-card" aria-label="视频片单库">
             <div class="drawer-header">
               <div class="drawer-title-wrap">
                 <h3>视频片单</h3>
                 <span class="drawer-sub">手机视频 · M3U8直播 · 车机本地</span>
               </div>
-              <button id="btnCloseDrawer" class="round-glass-btn tiny" title="收起">✕</button>
+              <button id="btnCloseDrawer" class="round-glass-btn small" title="收起">✕</button>
             </div>
 
             <div class="drawer-tabs two-tabs" role="tablist">
@@ -436,12 +390,11 @@
               <button class="drawer-tab" data-tab="streams" role="tab">直播 / 链接</button>
             </div>
 
-            <!-- Tab 1: Phone Local Videos & Car Local Picker -->
             <div id="tabPhone" class="drawer-pane active">
               <div class="pane-toolbar">
-                <button id="btnRefreshPhoneMedia" class="mini-pill-btn">↻ 刷新手机视频</button>
+                <button id="btnRefreshPhoneMedia" class="mini-pill-btn">↻ 刷新视频</button>
                 <label class="mini-pill-btn file-pick-btn">
-                  + 车机本地选片
+                  + 本地选片
                   <input id="localFileInput" type="file" accept="video/*,audio/*" multiple hidden />
                 </label>
               </div>
@@ -450,90 +403,38 @@
               </div>
             </div>
 
-            <!-- Tab 2: Live Streams / Custom MP4 & M3U8 URLs -->
             <div id="tabStreams" class="drawer-pane">
               <form id="addUrlForm" class="add-url-form">
                 <input id="inputStreamTitle" type="text" class="cockpit-input" placeholder="名称（如：CCTV-1 / 电影链接）" maxlength="60" />
                 <input id="inputStreamUrl" type="url" class="cockpit-input" placeholder="输入 MP4 / M3U8 直播流地址 (http://...)" required />
                 <div class="form-btn-row">
-                  <button type="submit" class="primary-pill-btn small">添加并播放</button>
-                  <button type="button" id="btnOpenM3uImport" class="ghost-pill-btn small">批量导入 M3U</button>
+                  <button type="submit" class="primary-pill-btn">添加并播放</button>
+                  <button type="button" id="btnOpenM3uImport" class="ghost-pill-btn">导入 M3U</button>
                 </div>
               </form>
               <div id="streamList" class="media-list"></div>
             </div>
           </aside>
         </section>
-
-        <!-- ==================== MODULAR HOME BOTTOM WIDGETS (Proportioned & Container-Responsive) ==================== -->
-        <section id="homeWidgetsDock" class="home-widgets-dock" aria-label="车机主页模块化控件区">
-
-          <!-- Module 1: Media & Background Music Control Card -->
-          <div class="home-module-card glass-card home-media-module">
-            <div class="module-head">
-              <div class="module-title-group">
-                <div class="module-title">影音与音乐</div>
-                <div class="module-sub" id="homeMediaSubtitle">待播放 · 点击下方打开视频或调壁纸</div>
-              </div>
-              <button id="btnHomeMediaTarget" class="mini-pill-btn accent-mini" title="切换控制车机视频或手机后台音乐">控:车机</button>
-            </div>
-
-            <div class="home-transport-row">
-              <button id="btnHomePrev" class="home-ctrl-btn" title="上一曲 / 上一个视频">⏮</button>
-              <button id="btnHomePlayPause" class="home-ctrl-btn primary" title="播放 / 暂停">▶</button>
-              <button id="btnHomeNext" class="home-ctrl-btn" title="下一曲 / 下一个视频">⏭</button>
-              <button id="btnHomeMute" class="home-ctrl-btn" title="静音切换">🔊</button>
-            </div>
-
-            <div class="home-quick-row">
-              <button id="btnHomeOpenVideo" class="home-entry-btn" title="打开独立视频片单">📺 视频片单</button>
-              <button id="btnHomeOpenWallpaper" class="home-entry-btn accent-soft" title="调节壁纸、亮度遮罩与时间大小">🖼 壁纸与亮度</button>
-            </div>
-          </div>
-
-          <!-- Module 2: Home Phone CarLink App Matrix -->
-          <div class="home-module-card glass-card home-carlink-module">
-            <div class="module-head">
-              <div class="module-title-group">
-                <div class="module-title">手机车联快捷</div>
-                <div class="module-sub">CarWith / CarLife+ / HiCar / 导航</div>
-              </div>
-              <button id="btnHomeRefreshCarLink" class="mini-pill-btn" title="刷新手机应用">↻ 刷新</button>
-            </div>
-            <div id="homeCarLinkGrid" class="home-carlink-grid">
-              <div class="empty-hint compact-empty">正在读取手机车联应用…</div>
-            </div>
-          </div>
-
-        </section>
       </div>
     </main>
   </div>
 
-  <!-- ==================== RIGHT-SIDE WALLPAPER CONTROL PANEL (Click Wallpaper Screen -> Reveals on Right) ==================== -->
+  <!-- ==================== RIGHT-SIDE WALLPAPER CONTROL PANEL (Click Wallpaper -> Reveals on Right; ZERO Play Controls!) ==================== -->
   <aside id="wallpaperRightPanel" class="wallpaper-right-panel glass-card" aria-label="壁纸与亮度调节面板">
     <div class="wp-panel-head">
       <div>
-        <h3>壁纸与画面调节</h3>
-        <span class="wp-panel-sub">轻点左侧空白壁纸即可收起</span>
+        <h3>壁纸与亮度调节</h3>
+        <span class="wp-panel-sub">点击左侧空白壁纸即可收起</span>
       </div>
-      <button id="btnCloseWpPanel" class="round-glass-btn tiny" title="收起面板">✕</button>
-    </div>
-
-    <!-- Quick View Bar (Allows 1-tap navigation even in pure zero-dock Wallpaper Mode!) -->
-    <div class="wp-quick-nav" aria-label="视图切换">
-      <button class="wp-nav-chip" data-layout="home">主页</button>
-      <button class="wp-nav-chip" data-layout="split">双屏</button>
-      <button class="wp-nav-chip" data-layout="mirror-only">镜像</button>
-      <button class="wp-nav-chip" data-layout="video-only">视频</button>
-      <button id="btnWpPanelFullscreen" class="wp-nav-chip accent">⛶ 全屏</button>
+      <button id="btnCloseWpPanel" class="round-glass-btn small" title="收起面板">✕</button>
     </div>
 
     <div class="wp-panel-scroll">
       <!-- Block 1: Time-Based Auto Brightness & Dark Dimming Mask -->
       <div class="wp-ctrl-card">
         <div class="wp-card-head">
-          <span class="wp-card-title">亮度与护眼遮罩</span>
+          <span class="wp-card-title">亮度与降亮遮罩</span>
           <div class="wp-mode-switch" role="group" aria-label="亮度模式">
             <button id="btnWpModeAuto" class="wp-mode-btn active" data-mode="auto">按时间自动</button>
             <button id="btnWpModeManual" class="wp-mode-btn" data-mode="manual">手动调节</button>
@@ -575,7 +476,7 @@
 
         <div class="wp-slider-row">
           <div class="wp-slider-meta">
-            <span>时间大小</span>
+            <span>时间字号大小</span>
             <strong id="wpClockSizeVal">100%</strong>
           </div>
           <input id="wpClockSizeSlider" class="cockpit-range" type="range" min="50" max="180" step="5" value="100" aria-label="壁纸时间大小" />
@@ -589,69 +490,115 @@
         </div>
       </div>
 
-      <!-- Block 3: Dedicated Live Wallpaper Library (100% Separated from Video Player!) -->
+      <!-- Block 3: Dedicated Live Wallpaper Library (NO Video Playback Controls!) -->
       <div class="wp-ctrl-card">
         <div class="wp-card-head">
           <span class="wp-card-title">动态壁纸库</span>
-          <button id="btnWallpaperMute" class="wp-chip-btn hidden">壁纸静音</button>
         </div>
 
-        <div class="pane-toolbar compact-toolbar">
-          <button id="btnRefreshWallpapers" class="mini-pill-btn compact">↻ 刷新</button>
-          <label class="mini-pill-btn compact file-pick-btn">
+        <div class="pane-toolbar">
+          <button id="btnRefreshWallpapers" class="mini-pill-btn">↻ 刷新</button>
+          <label class="mini-pill-btn file-pick-btn">
             + 本地视频/动图
             <input id="wallpaperFileInput" type="file" accept="video/*,image/*" multiple hidden />
           </label>
-          <button id="btnPickPhoneVideoAsWp" class="mini-pill-btn compact">手机视频壁纸</button>
+          <button id="btnPickPhoneVideoAsWp" class="mini-pill-btn">手机视频壁纸</button>
         </div>
 
-        <!-- Expandable sub-list to set a phone video directly as wallpaper -->
         <div id="phoneVideoWpPicker" class="phone-wp-picker hidden">
-          <div class="wp-section-label">选择手机视频设为循环动态壁纸</div>
+          <div class="wp-section-label">选择手机视频设为循环动态壁纸（静音循环）</div>
           <div id="phoneVideoWpList" class="media-list compact-list"></div>
         </div>
 
-        <div class="wp-section-label">内置 60fps 座舱壁纸（离线）</div>
+        <div class="wp-section-label">内置 60fps 座舱壁纸（全离线）</div>
         <div class="wallpaper-grid" id="wallpaperGrid"></div>
 
         <div class="wp-section-label">自定义与离线缓存壁纸</div>
         <div id="customWallpaperList" class="media-list compact-list">
-          <div class="empty-hint compact-hint">可在手机 App 点击「选视频当壁纸」，或点上方按钮导入本地视频/动图。</div>
+          <div class="empty-hint compact-hint">可在手机 App 点「选视频当壁纸」，或点上方按钮导入本地视频/动图。</div>
         </div>
       </div>
     </div>
   </aside>
 
-  <!-- ==================== SETTINGS, 60Hz & OPEN-SOURCE MODAL (ONE-PAGE DROPDOWN GRID) ==================== -->
+  <!-- ==================== CARLINK APPS & PHONE BACKGROUND MUSIC MODAL (Oversized Car Touch!) ==================== -->
+  <div id="carLinkModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="carLinkModalTitle">
+    <div class="modal-dialog glass-card carlink-modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h3 id="carLinkModalTitle">手机车联与后台音乐</h3>
+          <p class="modal-sub" id="carLinkTouchBadge">反向触控检测中…</p>
+        </div>
+        <div class="carlink-header-btns">
+          <button id="btnRefreshCarLink" class="mini-pill-btn" title="重新扫描手机应用">↻ 刷新应用</button>
+          <button id="btnCloseCarLink" class="round-glass-btn small" title="关闭">✕</button>
+        </div>
+      </div>
+
+      <!-- Compact Phone Background Music Strip (Controls QQ Music / NetEase / Qishui on phone) -->
+      <div class="phone-music-bar">
+        <div class="phone-music-label">手机后台音乐遥控</div>
+        <div class="phone-music-btns">
+          <button id="btnPhoneMusicPrev" class="music-key-btn" title="手机上一曲">⏮ 上一曲</button>
+          <button id="btnPhoneMusicPlay" class="music-key-btn primary" title="手机播放/暂停">⏯ 播放/暂停</button>
+          <button id="btnPhoneMusicNext" class="music-key-btn" title="手机下一曲">⏭ 下一曲</button>
+          <button id="btnPhoneMusicMute" class="music-key-btn" title="手机静音">🔇 静音</button>
+        </div>
+      </div>
+
+      <div id="carLinkAppGrid" class="carlink-grid">
+        <div class="empty-hint">正在读取手机已装车联应用…</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== SETTINGS, 60Hz, AUTO-FULLSCREEN & BUTTON SIZE MODAL ==================== -->
   <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
     <div class="modal-dialog glass-card compact-settings-dialog">
-      <div class="modal-header compact-header">
+      <div class="modal-header">
         <div>
           <h3 id="settingsModalTitle">投屏与座舱设置</h3>
           <p class="modal-sub">支持手机连车机 Wi-Fi / 车机连手机热点 · 全部参数一页即调</p>
         </div>
-        <button id="btnCloseSettings" class="round-glass-btn tiny">✕</button>
+        <button id="btnCloseSettings" class="round-glass-btn small">✕</button>
       </div>
 
       <div class="modal-body">
-        <div class="setting-section compact-section">
-          <div class="section-heading compact-heading">
+        <div class="setting-section">
+          <div class="section-heading">
             <span class="step-num">1</span>
             <span>局域网访问地址</span>
-            <button id="btnOpenPhoneSwitchFromSettings" class="mini-pill-btn accent-mini" style="margin-left:auto;">⇄ 手动切换其他手机</button>
+            <button id="btnOpenPhoneSwitchFromSettings" class="mini-pill-btn accent-mini" style="margin-left:auto;">⇄ 手动连接其他手机</button>
           </div>
           <div id="lanAddressesBox" class="address-grid">
             <div class="empty-hint">正在读取手机网卡地址…</div>
           </div>
         </div>
 
-        <div class="setting-section compact-section">
-          <div class="section-heading compact-heading">
+        <div class="setting-section">
+          <div class="section-heading">
             <span class="step-num">2</span>
-            <span>屏幕镜像参数、自动隐藏与视频直推策略</span>
+            <span>车机界面、自动全屏、60Hz 与投屏策略</span>
           </div>
 
           <div class="settings-select-grid">
+            <label class="select-field">
+              <span>打开后自动全屏</span>
+              <select id="selAutoFullscreen" class="cockpit-select">
+                <option value="1" selected>开启（打开/首次轻点即全屏·推荐）</option>
+                <option value="0">关闭（手动点击全屏）</option>
+              </select>
+            </label>
+
+            <label class="select-field">
+              <span>车机按钮与界面缩放</span>
+              <select id="selUiScale" class="cockpit-select">
+                <option value="1" selected>车载大按键（100% 推荐）</option>
+                <option value="1.15">超大车载按键（115%）</option>
+                <option value="1.3">巨幕超大按键（130%）</option>
+              </select>
+            </label>
+
             <label class="select-field">
               <span>屏幕镜像清晰度</span>
               <select id="selResolution" class="cockpit-select">
@@ -692,7 +639,7 @@
             </label>
 
             <label class="select-field">
-              <span>投屏模块按键自动隐藏</span>
+              <span>投屏按键自动隐藏时长</span>
               <select id="selMirrorHudTimeout" class="cockpit-select">
                 <option value="3000">3 秒无操作自动隐藏</option>
                 <option value="4000" selected>4 秒无操作自动隐藏（推荐）</option>
@@ -710,10 +657,10 @@
             </label>
 
             <label class="select-field">
-              <span>镜像停播 / 断开界面行为</span>
+              <span>镜像停播 / 断开行为</span>
               <select id="selAutoWallpaper" class="cockpit-select">
                 <option value="1" selected>自动切回纯净壁纸 / 继续播视频</option>
-                <option value="0">保持当前布局</option>
+                <option value="0">保持当前双屏布局</option>
               </select>
             </label>
 
@@ -741,16 +688,15 @@
               <select id="selDisconnectMode" class="cockpit-select">
                 <option value="auto" selected>自动隐藏（4秒后自动消失·推荐）</option>
                 <option value="hidden">完全不显示断开提示</option>
-                <option value="mini">常驻左下角极简胶囊</option>
+                <option value="mini">常驻底部极简胶囊</option>
                 <option value="card">显示完整等待卡片</option>
               </select>
             </label>
           </div>
         </div>
 
-        <!-- Open-Source License Attribution Footer -->
         <div class="oss-footer-bar">
-          <span><strong>极屏投屏 Live v2.3.0</strong> · MIT License 开源免费 · 屏幕镜像 + DLNA 独立续播 + 智能护眼壁纸</span>
+          <span><strong>极屏投屏 Live v2.4.0</strong> · MIT License 开源免费 · 车载大按键 · 左下悬浮球 · 自动全屏</span>
           <span>第三方致谢：hls.js / ZXing / AndroidX / Kotlin (Apache-2.0)</span>
         </div>
       </div>
@@ -765,7 +711,7 @@
           <h3 id="m3uModalTitle">批量导入 M3U / IPTV 直播源</h3>
           <p class="modal-sub">支持标准 #EXTINF 格式或「频道名,地址」文本</p>
         </div>
-        <button id="btnCloseM3u" class="round-glass-btn tiny">✕</button>
+        <button id="btnCloseM3u" class="round-glass-btn small">✕</button>
       </div>
       <div class="modal-body">
         <div class="pane-toolbar">
@@ -774,7 +720,7 @@
             <input id="m3uFileInput" type="file" accept=".m3u,.m3u8,.txt" hidden />
           </label>
         </div>
-        <textarea id="m3uTextArea" class="cockpit-textarea" rows="8" placeholder="#EXTM3U&#10;#EXTINF:-1,测试频道&#10;https://example.com/live/stream.m3u8"></textarea>
+        <textarea id="m3uTextArea" class="cockpit-textarea" rows="7" placeholder="#EXTM3U&#10;#EXTINF:-1,测试频道&#10;https://example.com/live/stream.m3u8"></textarea>
         <div class="form-btn-row right-align">
           <button id="btnCancelM3u" class="ghost-pill-btn">取消</button>
           <button id="btnConfirmM3u" class="primary-pill-btn">解析并导入</button>
@@ -786,19 +732,19 @@
   <!-- ==================== MANUAL MULTI-PHONE SWITCH MODAL ==================== -->
   <div id="phoneSwitchModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="phoneSwitchTitle">
     <div class="modal-dialog glass-card small-modal">
-      <div class="modal-header compact-header">
+      <div class="modal-header">
         <div>
           <h3 id="phoneSwitchTitle">手动连接其他手机</h3>
           <p class="modal-sub">无需刷新页面、不中断正在播放的视频，手动切换投屏来源</p>
         </div>
-        <button id="btnClosePhoneSwitch" class="round-glass-btn tiny">✕</button>
+        <button id="btnClosePhoneSwitch" class="round-glass-btn small">✕</button>
       </div>
       <div class="modal-body">
         <form id="phoneHostForm" class="phone-switch-form">
           <input id="inputPhoneHost" type="text" class="cockpit-input" placeholder="输入其他手机局域网 IP（如 192.168.1.105 或 10.0.0.105:8080）" autocomplete="off" required />
           <div class="form-btn-row">
-            <button type="submit" class="primary-pill-btn small">立即连接该手机</button>
-            <button type="button" id="btnScanLanPhones" class="ghost-pill-btn small">↻ 扫描同网段手机</button>
+            <button type="submit" class="primary-pill-btn">立即连接</button>
+            <button type="button" id="btnScanLanPhones" class="ghost-pill-btn">↻ 扫描同网段手机</button>
           </div>
         </form>
         <div id="lanScanStatus" class="pane-note hidden">正在扫描局域网内已打开极屏投屏的其他手机…</div>
@@ -810,11 +756,11 @@
     </div>
   </div>
 
-  <!-- Minimizable / Auto-Hide Floating Disconnect Pill -->
+  <!-- Minimizable / Auto-Hide Floating Disconnect Pill (Offset right of bottom-left orb!) -->
   <div id="miniDisconnectPill" class="mini-disconnect-pill glass-pill hidden" role="status">
     <span class="status-dot offline" id="miniDisconnectDot"></span>
     <span id="miniDisconnectText">离线壁纸中</span>
-    <button id="btnMiniRestoreSplit" class="mini-pill-action" title="返回主页">主页</button>
+    <button id="btnMiniRestoreSplit" class="mini-pill-action" title="返回双屏">双屏</button>
     <button id="btnMiniReconnect" class="mini-pill-action" title="尝试重新连接当前手机">重连</button>
     <button id="btnMiniDismiss" class="mini-pill-action dismiss" title="立即隐藏提示">✕</button>
   </div>

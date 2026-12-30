@@ -77,6 +77,14 @@ class ScreenCaptureEngine(
     var currentFps: Int = 0
         private set
 
+    @Volatile
+    var capturedContentVisible: Boolean = true
+        private set
+
+    @Volatile
+    var singleAppModeDetected: Boolean = false
+        private set
+
     private var baseSurfaceW: Int = 0
     private var baseSurfaceH: Int = 0
     private var lastRotation: Int = -1
@@ -120,9 +128,22 @@ class ScreenCaptureEngine(
         }
 
         override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
-            // Keep running cleanly; re-emit latest frame if visibility toggles back
-            if (isVisible && running.get()) {
+            singleAppModeDetected = true
+            capturedContentVisible = isVisible
+            if (!running.get()) return
+            onStateChanged(true, captureWidth, captureHeight)
+            if (isVisible) {
+                // On Android 14/15 HyperOS, returning a single-app capture to foreground/mini-window can stall BufferQueue;
+                // arm the surface rebind watchdog and immediately re-publish latest frame.
+                pendingRebindAfterResize = true
                 captureHandler?.post {
+                    try {
+                        val vd = virtualDisplay
+                        val reader = imageReader
+                        if (vd != null && reader != null) {
+                            vd.surface = reader.surface
+                        }
+                    } catch (_: Throwable) {}
                     val src = cleanSourceBitmap ?: return@post
                     encodeAndPublishBitmap(src)
                 }
@@ -192,6 +213,9 @@ class ScreenCaptureEngine(
 
     fun start(projection: MediaProjection, config: CastConfig) {
         if (!running.compareAndSet(false, true)) return
+        running.set(true)
+        capturedContentVisible = true
+        singleAppModeDetected = false
         currentConfig = config
 
         val thread = HandlerThread("CarLiveCapture", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
@@ -281,6 +305,8 @@ class ScreenCaptureEngine(
         captureThread = null
         latestFrame.set(null)
         currentFps = 0
+        capturedContentVisible = true
+        singleAppModeDetected = false
         lastRotation = -1
         hasTrailingFrame = false
 

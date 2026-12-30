@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hsvWallpapers: HorizontalScrollView
     private lateinit var chipGroupWallpapers: ChipGroup
     private lateinit var tvCarLinkAppsHint: TextView
+    private lateinit var btnMiuiBgPopup: MaterialButton
     private lateinit var chipGroupCarLinkApps: ChipGroup
     private lateinit var spinnerRes: Spinner
     private lateinit var spinnerFps: Spinner
@@ -167,15 +168,18 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        CarLinkLauncher.attachForegroundActivity(this)
         CastRuntime.addListener(runtimeListener)
         refreshNetworkAddresses()
         refreshMediaSummary()
         refreshWallpapersUi()
         refreshCarLinkApps()
         refreshBatteryStatus()
+        refreshMiuiBgPopupStatus()
     }
 
     override fun onStop() {
+        CarLinkLauncher.attachForegroundActivity(null)
         CastRuntime.removeListener(runtimeListener)
         super.onStop()
     }
@@ -198,6 +202,7 @@ class MainActivity : AppCompatActivity() {
         hsvWallpapers = findViewById(R.id.hsvWallpapers)
         chipGroupWallpapers = findViewById(R.id.chipGroupWallpapers)
         tvCarLinkAppsHint = findViewById(R.id.tvCarLinkAppsHint)
+        btnMiuiBgPopup = findViewById(R.id.btnMiuiBgPopup)
         chipGroupCarLinkApps = findViewById(R.id.chipGroupCarLinkApps)
         spinnerRes = findViewById(R.id.spinnerRes)
         spinnerFps = findViewById(R.id.spinnerFps)
@@ -336,6 +341,15 @@ class MainActivity : AppCompatActivity() {
             requestBatteryExemption()
         }
 
+        btnMiuiBgPopup.setOnClickListener {
+            CarLinkLauncher.openXiaomiBackgroundPopupSettings(this)
+            Toast.makeText(
+                this,
+                "请在权限管理中开启「后台弹出界面」，以便在车机端远程拉起 CarWith 和导航",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
         btnOpenAccessibility.setOnClickListener {
             try {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -383,16 +397,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun showDlnaGuideDialog() {
         AlertDialog.Builder(this)
-            .setTitle("视频直推 (DLNA) 与 屏幕镜像 区别说明")
+            .setTitle("视频直推 (DLNA) 与 单应用后台保活指南")
             .setMessage(
-                "• 屏幕镜像：把手机当前屏幕（或小米单应用窗口）实时镜像到车机浏览器，适合导航/微信/车联。\n" +
-                    "• 视频直推 (DLNA)：把视频软件的在线视频流直推给车机播放器独立播放，更省电、更高清。\n\n" +
-                    "视频直推使用步骤（本机或车内其他手机均可）：\n" +
-                    "1. 车机浏览器打开上方局域网地址\n" +
-                    "2. 本机或同 Wi-Fi/热点的其他手机打开 B站/腾讯/爱奇艺/优酷/芒果TV/抖音\n" +
-                    "3. 点击播放器右上角 TV 图标，选择「${CastRuntime.settings.dlnaDeviceName}」\n" +
-                    "4. 车机优先直连片源播放：手机切后台、锁屏甚至断联，车机视频依然继续播放！\n" +
-                    "5. 手机断联后，车机端也可一键切换连接其他手机继续镜像或直推。"
+                "1. 为什么单应用屏幕镜像切到后台会暂停？\n" +
+                    "• Android 14+ 原生单应用投屏捕获的是主屏窗口；当目标 App 切到后台被完全遮挡时，系统会暂停其画面渲染（声音可能继续）。\n\n" +
+                    "2. 免 Root 后台播放两大成熟方案：\n" +
+                    "• 【方案A · 视频直推 (DLNA)（看视频最推荐）】：在 B站/腾讯/爱奇艺/优酷/抖音 点右上角 TV 图标选「${CastRuntime.settings.dlnaDeviceName}」，车机浏览器独立解码播放，手机切后台/锁屏/断联全都不暂停！\n" +
+                    "• 【方案B · 小米迷你小窗（导航/应用通用）】：将要投屏的 App 在手机上拖成「小米迷你小窗」挂在角落，再点「开始屏幕镜像 → 单个应用」选择它；此时主屏可正常回微信，单应用永不触发后台暂停！\n\n" +
+                    "3. 小米 CarWith 远程拉起提示：\n" +
+                    "• 请先点右下角「后台弹出」开启小米「后台弹出界面」权限，并把本应用省电策略设为「无限制」。"
             )
             .setPositiveButton("我知道了", null)
             .show()
@@ -444,8 +457,17 @@ class MainActivity : AppCompatActivity() {
         tvConnectionPill.text = "$serverStatus · ${snap.clientCount} 台车机"
 
         if (snap.mirrorActive) {
-            tvCastStateTitle.text = "屏幕镜像中 · ${snap.captureWidth}×${snap.captureHeight}"
-            tvCastStateSub.text = "上限 ${snap.config.fps}Hz · 画质 ${snap.config.quality}%（支持单应用/整屏）"
+            val bgPaused = !CastRuntime.captureEngine.capturedContentVisible
+            tvCastStateTitle.text = if (bgPaused) {
+                "单应用切后台已暂停渲染"
+            } else {
+                "屏幕镜像中 · ${snap.captureWidth}×${snap.captureHeight}"
+            }
+            tvCastStateSub.text = if (bgPaused) {
+                "请将目标应用挂「小米迷你小窗」或用「视频直推(DLNA)」"
+            } else {
+                "上限 ${snap.config.fps}Hz · 画质 ${snap.config.quality}%（支持单应用/整屏）"
+            }
             btnToggleCast.text = "停止屏幕镜像"
             btnToggleCast.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.status_coral))
             btnToggleCast.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
@@ -510,6 +532,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshMiuiBgPopupStatus() {
+        if (!CarLinkLauncher.isXiaomiDevice()) {
+            btnMiuiBgPopup.visibility = View.GONE
+            return
+        }
+        btnMiuiBgPopup.visibility = View.VISIBLE
+        if (CarLinkLauncher.isMiuiBackgroundPopupAllowed(this)) {
+            btnMiuiBgPopup.text = "后台弹出:已开"
+            btnMiuiBgPopup.setTextColor(ContextCompat.getColor(this, R.color.status_green))
+        } else {
+            btnMiuiBgPopup.text = "后台弹出:点此开"
+            btnMiuiBgPopup.setTextColor(ContextCompat.getColor(this, R.color.status_coral))
+        }
+    }
+
     private fun requestBatteryExemption() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (pm.isIgnoringBatteryOptimizations(packageName)) {
@@ -532,14 +569,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun showOpenSourceDialog() {
         AlertDialog.Builder(this)
-            .setTitle("极屏投屏 Live v2.3.0 · 开源声明")
+            .setTitle("极屏投屏 Live v2.4.0 · 开源声明")
             .setMessage(
                 "本软件为免费开源项目，遵循 MIT License 开源协议。\n" +
                     "GitHub 仓库：https://github.com/a294503168/carlive-cast\n\n" +
                     "项目特性：\n" +
                     "• 完全本地局域网运行，零云端服务器、零隐私上传\n" +
                     "• 清晰区分「屏幕镜像」与「视频直推 (DLNA)」，手机断联视频独立续播\n" +
-                    "• 独立壁纸模式（按时间自动调亮/降亮遮罩/时钟大小可调）、投屏按键自动隐藏与二级菜单\n\n" +
+                    "• 车载大按键界面、打开自动全屏、左侧主控件收缩至左下角悬浮球、壁纸智能亮度与降亮遮罩\n\n" +
                     "第三方开源组件致谢：\n" +
                     "• hls.js (Apache-2.0)\n" +
                     "• ZXing Core (Apache-2.0)\n" +

@@ -68,7 +68,7 @@ class LocalCastServer(
             running.set(true)
             acceptExecutor = Executors.newSingleThreadExecutor()
             clientExecutor = Executors.newCachedThreadPool()
-            broadcastExecutor = Executors.newSingleThreadExecutor()
+            broadcastExecutor = Executors.newFixedThreadPool(2)
 
             acceptExecutor?.execute {
                 while (running.get()) {
@@ -123,6 +123,8 @@ class LocalCastServer(
             put("type", "meta")
             put("phoneName", getPhoneDisplayName())
             put("mirrorActive", captureEngine.isRunning)
+            put("capturedContentVisible", captureEngine.capturedContentVisible)
+            put("singleAppMode", captureEngine.singleAppModeDetected)
             put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
             put("width", captureEngine.captureWidth)
             put("height", captureEngine.captureHeight)
@@ -246,6 +248,8 @@ class LocalCastServer(
                         put("phoneName", getPhoneDisplayName())
                         put("port", boundPort)
                         put("mirrorActive", captureEngine.isRunning)
+                        put("capturedContentVisible", captureEngine.capturedContentVisible)
+                        put("singleAppMode", captureEngine.singleAppModeDetected)
                         put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
                         put("width", captureEngine.captureWidth)
                         put("height", captureEngine.captureHeight)
@@ -287,9 +291,8 @@ class LocalCastServer(
                 }
 
                 path == "/api/carlink/inspect" && method == "GET" -> {
-                    val pkg = parseQueryParams(query)["pkg"]?.trim().orEmpty()
-                    val acts = if (pkg.isNotEmpty()) CarLinkLauncher.inspectExportedActivitiesJson(appContext, pkg) else org.json.JSONArray()
-                    sendJson(output, 200, JSONObject().put("packageName", pkg).put("exportedActivities", acts).toString())
+                    val pkg = parseQueryParams(query)["pkg"]?.trim().orEmpty().ifEmpty { "com.miui.carlink" }
+                    sendJson(output, 200, CarLinkLauncher.inspectPackageJson(appContext, pkg).toString())
                 }
 
                 path == "/api/carlink/launch" && method == "POST" -> {
@@ -430,7 +433,14 @@ class LocalCastServer(
 
         pfd.use { fd ->
             socket.soTimeout = 0
-            val totalLength = if (fd.statSize > 0) fd.statSize else item.size
+            val channelSize = try {
+                FileInputStream(fd.fileDescriptor).channel.size()
+            } catch (_: Exception) { 0L }
+            val totalLength = when {
+                fd.statSize > 0 -> fd.statSize
+                channelSize > 0 -> channelSize
+                else -> item.size
+            }
             if (totalLength <= 0) {
                 sendSimpleResponse(output, 500, "Internal Error", "text/plain", ByteArray(0))
                 return
@@ -567,6 +577,8 @@ class LocalCastServer(
             put("type", "meta")
             put("phoneName", getPhoneDisplayName())
             put("mirrorActive", captureEngine.isRunning)
+            put("capturedContentVisible", captureEngine.capturedContentVisible)
+            put("singleAppMode", captureEngine.singleAppModeDetected)
             put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
             put("width", captureEngine.captureWidth)
             put("height", captureEngine.captureHeight)

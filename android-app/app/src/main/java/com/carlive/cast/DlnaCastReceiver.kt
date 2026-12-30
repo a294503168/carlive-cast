@@ -292,11 +292,13 @@ class DlnaCastReceiver(
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
             while (ifaces.hasMoreElements()) {
                 val nif = ifaces.nextElement()
-                if (!nif.isUp || !nif.supportsMulticast() || nif.isVirtual) continue
+                if (!nif.isUp || nif.isVirtual) continue
                 val name = nif.name.lowercase(Locale.US)
                 if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp") || name.startsWith("tun") || name.startsWith("dummy")) {
                     continue
                 }
+                val isHotspotOrLoop = name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("wlan") || name == "lo"
+                if (!nif.supportsMulticast() && !isHotspotOrLoop) continue
                 val addrs = nif.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
@@ -313,13 +315,18 @@ class DlnaCastReceiver(
 
     private fun joinAllMulticastInterfaces(socket: MulticastSocket, group: InetAddress) {
         val groupSock = InetSocketAddress(group, SSDP_PORT)
-        for ((nif, _) in getActiveMulticastInterfaces()) {
-            if (joinedInterfaces.contains(nif.name)) continue
+        val activeKeys = mutableSetOf<String>()
+        for ((nif, ip) in getActiveMulticastInterfaces()) {
+            val key = "${nif.name}@$ip"
+            activeKeys.add(key)
+            if (joinedInterfaces.contains(key)) continue
             try {
                 socket.joinGroup(groupSock, nif)
-                joinedInterfaces.add(nif.name)
+                joinedInterfaces.add(key)
             } catch (_: Throwable) {}
         }
+        // Prune vanished interfaces so toggling Hotspot/Wi-Fi re-joins cleanly next cycle
+        joinedInterfaces.retainAll(activeKeys)
     }
 
     private fun chooseBestAdvertiseIp(requester: InetAddress?): String {
@@ -355,6 +362,8 @@ class DlnaCastReceiver(
         val targets = when {
             st.equals("ssdp:all", ignoreCase = true) -> allTargets
             allTargets.any { it.equals(st, ignoreCase = true) } -> listOf(st)
+            st.contains("MediaRenderer", ignoreCase = true) -> listOf("urn:schemas-upnp-org:device:MediaRenderer:1")
+            st.contains("AVTransport", ignoreCase = true) -> listOf(AVT_NS)
             else -> return
         }
 

@@ -1,10 +1,11 @@
 /* =========================================================================
-   极屏投屏 Live · Car Browser Cockpit Controller (v2.3.0 Full UX Overhaul)
-   - 5 Clean Non-Overlapping Views: Home / Split / Mirror / Video / Wallpaper
-   - Pure Wallpaper Mode: Zero controls by default -> Click screen reveals Right Panel
-   - Time-based Auto Brightness + Protective Dark Dimming Mask + Adjustable Clock Size
-   - Independent Auto-Hiding Mirror HUD + Secondary Menu (Fit/Cover/Edge/Rotate/Freeze)
-   - Dedicated Video Player & Playlist (Separated from Wallpaper) + DLNA Disconnect Continuity
+   极屏投屏 Live · Automotive HMI Cockpit Controller (v2.4.0)
+   - Auto-Fullscreen on open (immediate attempt + seamless first-touch capture)
+   - Sole Unified Master Control: Left Vertical Rail <-> Bottom-Left Floating Orb
+   - Oversized Car Touch Targets + Configurable UI Scale (100% / 115% / 130%)
+   - Pure Wallpaper Mode (Zero Playback Controls; Click Screen -> Right Panel)
+   - Time-based Auto Brightness + Dark Dimming Mask + Adjustable Clock Size
+   - Auto-Hiding Mirror HUD + Secondary Menu + Single-App Background Visibility Notice
    ========================================================================= */
 
 (() => {
@@ -12,13 +13,14 @@
 
   const STORAGE_KEYS = {
     theme: 'carlive_theme',
+    uiScale: 'carlive_ui_scale',
+    autoFullscreen: 'carlive_auto_fullscreen',
     mirrorWidth: 'carlive_mirror_width',
     widthMode: 'carlive_width_mode',
     transport: 'carlive_transport',
     streams: 'carlive_streams_v1',
     wallpaper: 'carlive_wallpaper',
     wallpaperMediaId: 'carlive_wallpaper_media_id',
-    wallpaperMuted: 'carlive_wallpaper_muted',
     clock: 'carlive_clock',
     clockDate: 'carlive_clock_date',
     clockScale: 'carlive_clock_scale',
@@ -44,16 +46,11 @@
     function open() {
       if (dbPromise) return dbPromise;
       dbPromise = new Promise((resolve, reject) => {
-        if (!window.indexedDB) {
-          reject(new Error('IndexedDB unavailable'));
-          return;
-        }
+        if (!window.indexedDB) { reject(new Error('IndexedDB unavailable')); return; }
         const req = indexedDB.open(DB_NAME, 1);
         req.onupgradeneeded = () => {
           const db = req.result;
-          if (!db.objectStoreNames.contains(STORE)) {
-            db.createObjectStore(STORE, { keyPath: 'id' });
-          }
+          if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' });
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -65,8 +62,7 @@
       try {
         const db = await open();
         return await new Promise((resolve) => {
-          const tx = db.transaction(STORE, 'readonly');
-          const req = tx.objectStore(STORE).getAll();
+          const req = db.transaction(STORE, 'readonly').objectStore(STORE).getAll();
           req.onsuccess = () => resolve(req.result || []);
           req.onerror = () => resolve([]);
         });
@@ -77,8 +73,7 @@
       try {
         const db = await open();
         return await new Promise((resolve) => {
-          const tx = db.transaction(STORE, 'readonly');
-          const req = tx.objectStore(STORE).get(id);
+          const req = db.transaction(STORE, 'readonly').objectStore(STORE).get(id);
           req.onsuccess = () => resolve(req.result || null);
           req.onerror = () => resolve(null);
         });
@@ -116,29 +111,30 @@
   const $ = (id) => document.getElementById(id);
 
   const el = {
-    topDock: $('topDock'),
-    dockRevealHandle: $('dockRevealHandle'),
-    btnTheme: $('btnTheme'),
-    themeIcon: $('themeIcon'),
-    themeLabel: $('themeLabel'),
-    btnSettings: $('btnSettings'),
-    btnPageFullscreen: $('btnPageFullscreen'),
-    pageFsLabel: $('pageFsLabel'),
+    autoFsHint: $('autoFsHint'),
 
+    // Sole Master Control: Left Rail <-> Bottom-Left Orb
+    cockpitOrb: $('cockpitOrb'),
+    orbStatusDot: $('orbStatusDot'),
     cockpitRail: $('cockpitRail'),
-    cockpitStage: $('cockpitStage'),
     railClock: $('railClock'),
     railStatusDot: $('railStatusDot'),
     railStatusLabel: $('railStatusLabel'),
+    btnRailCarLink: $('btnRailCarLink'),
     btnRailTheme: $('btnRailTheme'),
     railThemeIcon: $('railThemeIcon'),
     btnRailSettings: $('btnRailSettings'),
     btnRailFullscreen: $('btnRailFullscreen'),
+    railFsIcon: $('railFsIcon'),
+    btnRailShrink: $('btnRailShrink'),
+
+    cockpitStage: $('cockpitStage'),
 
     // Mirror Module
     mirrorPanel: $('mirrorPanel'),
     mirrorRevealTop: $('mirrorRevealTop'),
     mirrorRevealBottom: $('mirrorRevealBottom'),
+    mirrorBgPausedBanner: $('mirrorBgPausedBanner'),
     mirrorDragBar: $('mirrorDragBar'),
     mirrorStatusDot: $('mirrorStatusDot'),
     mirrorStatusText: $('mirrorStatusText'),
@@ -165,11 +161,6 @@
     mirrorCanvas: $('mirrorCanvas'),
     mirrorMjpeg: $('mirrorMjpeg'),
     touchRippleLayer: $('touchRippleLayer'),
-    carLinkSheet: $('carLinkSheet'),
-    carLinkTouchBadge: $('carLinkTouchBadge'),
-    carLinkAppGrid: $('carLinkAppGrid'),
-    btnRefreshCarLink: $('btnRefreshCarLink'),
-    btnCloseCarLink: $('btnCloseCarLink'),
     btnNavBack: $('btnNavBack'),
     btnNavHome: $('btnNavHome'),
     btnNavRecents: $('btnNavRecents'),
@@ -186,7 +177,7 @@
 
     splitResizer: $('splitResizer'),
 
-    // Stage: Separated Wallpaper & Video
+    // Stage: Pure Wallpaper vs Dedicated Video
     playerPanel: $('playerPanel'),
     playerViewport: $('playerViewport'),
     wallpaperCanvas: $('wallpaperCanvas'),
@@ -246,22 +237,9 @@
     btnOpenM3uImport: $('btnOpenM3uImport'),
     streamList: $('streamList'),
 
-    // Modular Home Cards
-    homeMediaSubtitle: $('homeMediaSubtitle'),
-    btnHomeMediaTarget: $('btnHomeMediaTarget'),
-    btnHomePrev: $('btnHomePrev'),
-    btnHomePlayPause: $('btnHomePlayPause'),
-    btnHomeNext: $('btnHomeNext'),
-    btnHomeMute: $('btnHomeMute'),
-    btnHomeOpenVideo: $('btnHomeOpenVideo'),
-    btnHomeOpenWallpaper: $('btnHomeOpenWallpaper'),
-    btnHomeRefreshCarLink: $('btnHomeRefreshCarLink'),
-    homeCarLinkGrid: $('homeCarLinkGrid'),
-
-    // Right-Side Wallpaper Control Panel
+    // Right-Side Wallpaper Control Panel (Zero Playback Controls!)
     wallpaperRightPanel: $('wallpaperRightPanel'),
     btnCloseWpPanel: $('btnCloseWpPanel'),
-    btnWpPanelFullscreen: $('btnWpPanelFullscreen'),
     btnWpModeAuto: $('btnWpModeAuto'),
     btnWpModeManual: $('btnWpModeManual'),
     wpBrightnessSummary: $('wpBrightnessSummary'),
@@ -275,7 +253,6 @@
     btnWpToggleDate: $('btnWpToggleDate'),
     wpClockSizeSlider: $('wpClockSizeSlider'),
     wpClockSizeVal: $('wpClockSizeVal'),
-    btnWallpaperMute: $('btnWallpaperMute'),
     btnRefreshWallpapers: $('btnRefreshWallpapers'),
     wallpaperFileInput: $('wallpaperFileInput'),
     btnPickPhoneVideoAsWp: $('btnPickPhoneVideoAsWp'),
@@ -284,11 +261,24 @@
     customWallpaperList: $('customWallpaperList'),
     wallpaperGrid: $('wallpaperGrid'),
 
+    // CarLink & Phone Music Modal
+    carLinkModal: $('carLinkModal'),
+    carLinkTouchBadge: $('carLinkTouchBadge'),
+    carLinkAppGrid: $('carLinkAppGrid'),
+    btnRefreshCarLink: $('btnRefreshCarLink'),
+    btnCloseCarLink: $('btnCloseCarLink'),
+    btnPhoneMusicPrev: $('btnPhoneMusicPrev'),
+    btnPhoneMusicPlay: $('btnPhoneMusicPlay'),
+    btnPhoneMusicNext: $('btnPhoneMusicNext'),
+    btnPhoneMusicMute: $('btnPhoneMusicMute'),
+
     // Settings, M3U & Manual Phone Switch Modals
     settingsModal: $('settingsModal'),
     btnCloseSettings: $('btnCloseSettings'),
     btnOpenPhoneSwitchFromSettings: $('btnOpenPhoneSwitchFromSettings'),
     lanAddressesBox: $('lanAddressesBox'),
+    selAutoFullscreen: $('selAutoFullscreen'),
+    selUiScale: $('selUiScale'),
     selResolution: $('selResolution'),
     selFps: $('selFps'),
     selQuality: $('selQuality'),
@@ -330,11 +320,25 @@
 
   const state = {
     theme: localStorage.getItem(STORAGE_KEYS.theme) || 'dark',
-    layoutMode: 'home', // 'home' | 'split' | 'mirror-only' | 'video-only' | 'wallpaper-only'
-    prevLayoutBeforeFull: 'home',
-    prevLayoutBeforeStop: 'home',
+    uiScale: (() => {
+      const saved = parseFloat(localStorage.getItem(STORAGE_KEYS.uiScale) || '1');
+      return [1, 1.15, 1.3].includes(saved) ? saved : 1;
+    })(),
+    autoFullscreen: localStorage.getItem(STORAGE_KEYS.autoFullscreen) !== '0',
+    userExitedFullscreen: false,
+    autoFsHintTimer: null,
+
+    // 4 Clean Views controlled SOLELY by Left Rail <-> Bottom-Left Orb
+    layoutMode: 'split', // 'split' | 'mirror-only' | 'video-only' | 'wallpaper-only'
+    prevLayoutBeforeFull: 'split',
+    prevLayoutBeforeStop: 'split',
     widthMode: localStorage.getItem(STORAGE_KEYS.widthMode) || 'auto',
-    customWidthPx: parseInt(localStorage.getItem(STORAGE_KEYS.mirrorWidth) || '340', 10),
+    customWidthPx: parseInt(localStorage.getItem(STORAGE_KEYS.mirrorWidth) || '390', 10),
+
+    // Master Rail <-> Bottom-Left Orb State
+    railExpanded: true,
+    railAutoShrinkTimer: null,
+    orbIdleTimer: null,
 
     // Active Phone Host (Manual Switch Only)
     activeHost: location.host,
@@ -352,9 +356,10 @@
     wsReconnectTimer: null,
     mirrorConnected: false,
     mirrorActive: false,
+    capturedContentVisible: true,
     mirrorFrozen: false,
     mirrorFloating: false,
-    floatRect: { x: 112, y: 24, w: 380, h: 680 },
+    floatRect: { x: 140, y: 26, w: 420, h: 720 },
     mirrorHudVisible: true,
     mirrorHudTimer: null,
     mirrorHudTimeout: (() => {
@@ -366,8 +371,8 @@
     touchServiceEnabled: false,
     touchInteractive: true,
     carLinkApps: [],
-    mirrorFit: 'contain', // 'contain' | 'cover'
-    mirrorRotation: 0, // 0 | 90 | 180 | 270
+    mirrorFit: 'contain',
+    mirrorRotation: 0,
     phoneWidth: 720,
     phoneHeight: 1600,
     phoneName: 'Android 手机',
@@ -384,7 +389,6 @@
     lastReportedVpH: 0,
 
     // Video vs Wallpaper Stage State
-    homeMediaTarget: 'car', // 'car' | 'phone'
     playerMode: 'wallpaper', // 'wallpaper' | 'video'
     currentTrack: null,
     currentListType: 'phone',
@@ -414,11 +418,10 @@
     dlnaSavedTime: 0,
     dlnaKeepOnStop: localStorage.getItem(STORAGE_KEYS.dlnaKeepOnStop) !== '0',
 
-    // Wallpaper, Brightness, Dimming Mask & Clock Size State
+    // Wallpaper, Brightness, Dimming Mask & Clock Size State (Zero Playback Controls!)
     wallpaperId: localStorage.getItem(STORAGE_KEYS.wallpaper) || 'aurora',
     wallpaperMediaId: localStorage.getItem(STORAGE_KEYS.wallpaperMediaId) || '',
     wallpaperMediaKind: '', // '' | 'image' | 'video'
-    wallpaperMuted: localStorage.getItem(STORAGE_KEYS.wallpaperMuted) !== '0',
     activeWallpaperBlobUrl: null,
     phoneWallpapers: [],
     offlineWallpapers: [],
@@ -428,7 +431,7 @@
     showClock: localStorage.getItem(STORAGE_KEYS.clock) !== '0',
     showClockDate: localStorage.getItem(STORAGE_KEYS.clockDate) !== '0',
     clockScale: clamp(parseInt(localStorage.getItem(STORAGE_KEYS.clockScale) || '100', 10) || 100, 50, 180),
-    wpBrightnessMode: localStorage.getItem(STORAGE_KEYS.wpBrightnessMode) || 'auto', // 'auto' | 'manual'
+    wpBrightnessMode: localStorage.getItem(STORAGE_KEYS.wpBrightnessMode) || 'auto',
     wpBrightness: clamp(parseInt(localStorage.getItem(STORAGE_KEYS.wpBrightness) || '100', 10) || 100, 30, 120),
     wpMaskOpacity: clamp(parseInt(localStorage.getItem(STORAGE_KEYS.wpMaskOpacity) || '0', 10) || 0, 0, 85),
     wpAutoTheme: localStorage.getItem(STORAGE_KEYS.wpAutoTheme) === '1',
@@ -444,8 +447,6 @@
     lastDisconnectReason: '等待连接手机…',
     lastDisconnectOffline: false,
 
-    // Top Dock & Toast Timers
-    dockTimer: null,
     toastTimer: null,
   };
 
@@ -483,15 +484,170 @@
       .replace(/"/g, '&quot;');
   }
 
+  // ==================== Global Automotive UI Scale ====================
+  function applyUiScale(scale) {
+    const val = [1, 1.15, 1.3].includes(Number(scale)) ? Number(scale) : 1;
+    state.uiScale = val;
+    localStorage.setItem(STORAGE_KEYS.uiScale, String(val));
+    document.documentElement.style.setProperty('--ui-scale', String(val));
+    setSelectValue(el.selUiScale, String(val));
+    requestAnimationFrame(() => {
+      layoutMirrorCanvas();
+      resizeWallpaperCanvas();
+    });
+  }
+
+  // ==================== Auto-Fullscreen Engine (Immediate + Seamless First-Touch) ====================
+  function isNativeFullscreen() {
+    return !!(
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      document.msFullscreenElement
+    );
+  }
+
+  function hideAutoFsHint() {
+    clearTimeout(state.autoFsHintTimer);
+    if (el.autoFsHint) el.autoFsHint.classList.add('hidden');
+  }
+
+  function showAutoFsHint() {
+    if (!el.autoFsHint || isNativeFullscreen() || !state.autoFullscreen || state.userExitedFullscreen) return;
+    el.autoFsHint.classList.remove('hidden');
+    clearTimeout(state.autoFsHintTimer);
+    state.autoFsHintTimer = setTimeout(() => el.autoFsHint.classList.add('hidden'), 5500);
+  }
+
+  async function requestNativeFullscreen(silent = false) {
+    const target = document.documentElement;
+    try {
+      if (target.requestFullscreen) {
+        await target.requestFullscreen();
+      } else if (target.webkitRequestFullscreen) {
+        target.webkitRequestFullscreen();
+      } else if (!silent) {
+        showToast('已切换沉浸视图（当前车机浏览器不支持系统全屏 API）');
+      }
+      hideAutoFsHint();
+      syncFullscreenButtons();
+      return isNativeFullscreen();
+    } catch (_) {
+      if (!silent) showToast('请轻点屏幕任意处进入全屏');
+      syncFullscreenButtons();
+      return false;
+    }
+  }
+
+  async function exitNativeFullscreen() {
+    state.userExitedFullscreen = true;
+    hideAutoFsHint();
+    try {
+      if (document.exitFullscreen) await document.exitFullscreen();
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    } catch (_) {}
+    syncFullscreenButtons();
+  }
+
+  async function togglePageFullscreen() {
+    if (isNativeFullscreen()) {
+      await exitNativeFullscreen();
+    } else {
+      state.userExitedFullscreen = false;
+      await requestNativeFullscreen(false);
+    }
+  }
+
+  function armFirstTouchAutoFullscreen() {
+    if (!state.autoFullscreen || state.userExitedFullscreen || isNativeFullscreen()) return;
+    const onFirstGesture = () => {
+      if (!state.autoFullscreen || state.userExitedFullscreen || isNativeFullscreen()) {
+        cleanup();
+        return;
+      }
+      requestNativeFullscreen(true).finally(() => {
+        if (isNativeFullscreen()) cleanup();
+      });
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointerdown', onFirstGesture, true);
+      window.removeEventListener('touchstart', onFirstGesture, true);
+      window.removeEventListener('click', onFirstGesture, true);
+      window.removeEventListener('keydown', onFirstGesture, true);
+      hideAutoFsHint();
+    };
+    window.addEventListener('pointerdown', onFirstGesture, true);
+    window.addEventListener('touchstart', onFirstGesture, true);
+    window.addEventListener('click', onFirstGesture, true);
+    window.addEventListener('keydown', onFirstGesture, true);
+    showAutoFsHint();
+  }
+
+  async function initAutoFullscreen() {
+    if (!state.autoFullscreen || isNativeFullscreen()) return;
+    const entered = await requestNativeFullscreen(true);
+    if (!entered) {
+      armFirstTouchAutoFullscreen();
+    }
+  }
+
+  function syncFullscreenButtons() {
+    const fs = isNativeFullscreen();
+    if (fs) hideAutoFsHint();
+    if (el.railFsIcon) el.railFsIcon.textContent = fs ? '⤢' : '⛶';
+    if (el.btnRailFullscreen) el.btnRailFullscreen.title = fs ? '退出整页全屏' : '进入整页全屏';
+    if (el.playerFsLabel) {
+      el.playerFsLabel.textContent = state.layoutMode === 'video-only' ? '退出全屏' : '视频全屏';
+    }
+    if (el.btnMirrorFullscreenTop) {
+      el.btnMirrorFullscreenTop.classList.toggle('active', state.layoutMode === 'mirror-only');
+    }
+  }
+
+  // ==================== SOLE MASTER CONTROL: Left Vertical Rail <-> Bottom-Left Floating Orb ====================
+  function wakeOrbIdle() {
+    el.cockpitOrb.classList.remove('orb-idle');
+    clearTimeout(state.orbIdleTimer);
+    state.orbIdleTimer = setTimeout(() => {
+      if (!state.railExpanded) {
+        el.cockpitOrb.classList.add('orb-idle');
+      }
+    }, 3200);
+  }
+
+  function expandMasterRail(autoShrink = true) {
+    state.railExpanded = true;
+    clearTimeout(state.orbIdleTimer);
+    el.cockpitRail.classList.add('open');
+    el.cockpitOrb.classList.add('hidden-by-rail');
+    el.cockpitOrb.classList.remove('orb-idle');
+    if (autoShrink) {
+      resetRailShrinkTimer();
+    } else {
+      clearTimeout(state.railAutoShrinkTimer);
+    }
+  }
+
+  function shrinkMasterRailToOrb() {
+    state.railExpanded = false;
+    clearTimeout(state.railAutoShrinkTimer);
+    el.cockpitRail.classList.remove('open');
+    el.cockpitOrb.classList.remove('hidden-by-rail');
+    wakeOrbIdle();
+  }
+
+  function resetRailShrinkTimer() {
+    clearTimeout(state.railAutoShrinkTimer);
+    if (!state.railExpanded) return;
+    state.railAutoShrinkTimer = setTimeout(() => {
+      if (state.railExpanded) shrinkMasterRailToOrb();
+    }, 5200);
+  }
+
   // ==================== Manual Phone Host Helpers ====================
   function normalizePhoneHost(raw) {
-    let s = String(raw || '').trim();
-    s = s.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
+    let s = String(raw || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
     if (!s) return '';
-    if (!s.includes(':')) {
-      const defaultPort = location.port || '8080';
-      s = `${s}:${defaultPort}`;
-    }
+    if (!s.includes(':')) s = `${s}:${location.port || '8080'}`;
     return s;
   }
 
@@ -505,8 +661,7 @@
 
   function buildWsUrl() {
     const proto = state.activeHost === location.host && location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = state.activeHost || location.host;
-    return `${proto}//${host}/ws/screen`;
+    return `${proto}//${state.activeHost || location.host}/ws/screen`;
   }
 
   function rememberPhoneHost(host, name) {
@@ -527,26 +682,17 @@
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
-      const resp = await fetch(`http://${norm}/api/status`, {
-        signal: ctrl ? ctrl.signal : undefined,
-        cache: 'no-store',
-      });
+      const resp = await fetch(`http://${norm}/api/status`, { signal: ctrl ? ctrl.signal : undefined, cache: 'no-store' });
       if (!resp.ok) return null;
       const data = await resp.json();
-      if (data && (data.phoneName || data.port)) {
-        return { host: norm, name: data.phoneName || norm, data };
-      }
-      return null;
+      return data && (data.phoneName || data.port) ? { host: norm, name: data.phoneName || norm, data } : null;
     } catch (_) { return null; }
     finally { if (timer) clearTimeout(timer); }
   }
 
   function switchPhoneHost(rawHost, displayName = '') {
     const norm = normalizePhoneHost(rawHost);
-    if (!norm) {
-      showToast('请输入有效的手机局域网 IP（如 192.168.1.105:8080）');
-      return;
-    }
+    if (!norm) { showToast('请输入有效的手机局域网 IP'); return; }
     const prevHost = state.activeHost;
     state.activeHost = norm;
     state.mirrorActive = false;
@@ -557,7 +703,7 @@
     loadPhoneMedia();
     loadPhoneWallpapers();
     loadCarLinkApps();
-    if (el.phoneSwitchModal) el.phoneSwitchModal.classList.add('hidden');
+    el.phoneSwitchModal.classList.add('hidden');
     showToast(prevHost !== norm
       ? `已切换连接手机：${displayName || norm}（播放中的视频不受影响）`
       : `正在重连手机：${displayName || norm}`, 3000);
@@ -589,36 +735,25 @@
     const hostOnly = (state.activeHost || location.host || '').split(':')[0];
     const port = (state.activeHost || location.host || '').split(':')[1] || '8080';
     const match = hostOnly.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})$/);
-    if (!match) {
-      showToast('当前非标准局域网 IPv4，请直接输入目标手机 IP');
-      return;
-    }
+    if (!match) { showToast('当前非标准局域网 IPv4，请直接输入目标手机 IP'); return; }
     const prefix = match[1];
     state.lanScanRunning = true;
     el.lanScanStatus.classList.remove('hidden');
-    el.lanScanStatus.textContent = `正在扫描 ${prefix}.1 ~ 254:${port} 上运行极屏投屏的手机…`;
+    el.lanScanStatus.textContent = `正在扫描 ${prefix}.1 ~ 254:${port}…`;
     const foundList = [];
     try {
       const ips = [];
       for (let i = 1; i <= 254; i++) ips.push(`${prefix}.${i}:${port}`);
       for (let start = 0; start < ips.length; start += 32) {
-        const batch = ips.slice(start, start + 32);
-        const results = await Promise.all(batch.map((h) => probePhoneHost(h, 650)));
-        results.forEach((r) => {
-          if (r) {
-            foundList.push(r);
-            rememberPhoneHost(r.host, r.name);
-          }
-        });
-        const pct = Math.min(100, Math.round(((start + batch.length) / ips.length) * 100));
+        const results = await Promise.all(ips.slice(start, start + 32).map((h) => probePhoneHost(h, 650)));
+        results.forEach((r) => { if (r) { foundList.push(r); rememberPhoneHost(r.host, r.name); } });
+        const pct = Math.min(100, Math.round(((start + 32) / ips.length) * 100));
         el.lanScanStatus.textContent = `扫描进度 ${pct}% · 已发现 ${foundList.length} 台手机`;
       }
       el.lanScanStatus.textContent = foundList.length
-        ? `扫描完成：共发现 ${foundList.length} 台在线手机，点击下方连接`
+        ? `扫描完成：共发现 ${foundList.length} 台在线手机`
         : '扫描完成：未发现同网段其他手机';
-    } finally {
-      state.lanScanRunning = false;
-    }
+    } finally { state.lanScanRunning = false; }
   }
 
   function openPhoneSwitchModal() {
@@ -632,84 +767,38 @@
   }
 
   // ==================== Wallpaper Brightness, Time Auto-Dim & Mask Engine ====================
-  function lerp(a, b, t) {
-    return a + (b - a) * clamp(t, 0, 1);
-  }
+  function lerp(a, b, t) { return a + (b - a) * clamp(t, 0, 1); }
 
   function computeTimeBrightnessProfile(now = new Date()) {
     const mins = now.getHours() * 60 + now.getMinutes();
-    // 00:00 - 05:30: Deep Night Eye Care
-    if (mins < 330) {
-      return { brightness: 0.58, mask: 0.42, clockOpacity: 0.78, label: '深夜护眼' };
-    }
-    // 05:30 - 08:30: Dawn Transition
+    if (mins < 330) return { brightness: 0.58, mask: 0.42, clockOpacity: 0.78, label: '深夜护眼' };
     if (mins < 510) {
       const t = (mins - 330) / 180;
-      return {
-        brightness: lerp(0.58, 1.0, t),
-        mask: lerp(0.42, 0.0, t),
-        clockOpacity: lerp(0.78, 1.0, t),
-        label: '清晨柔和',
-      };
+      return { brightness: lerp(0.58, 1.0, t), mask: lerp(0.42, 0.0, t), clockOpacity: lerp(0.78, 1.0, t), label: '清晨柔和' };
     }
-    // 08:30 - 16:30: Full Daytime Clarity
-    if (mins < 990) {
-      return { brightness: 1.0, mask: 0.0, clockOpacity: 1.0, label: '日间通透' };
-    }
-    // 16:30 - 19:30: Dusk Soft Transition
+    if (mins < 990) return { brightness: 1.0, mask: 0.0, clockOpacity: 1.0, label: '日间通透' };
     if (mins < 1170) {
       const t = (mins - 990) / 180;
-      return {
-        brightness: lerp(1.0, 0.74, t),
-        mask: lerp(0.0, 0.24, t),
-        clockOpacity: lerp(1.0, 0.88, t),
-        label: '傍晚柔光',
-      };
+      return { brightness: lerp(1.0, 0.74, t), mask: lerp(0.0, 0.24, t), clockOpacity: lerp(1.0, 0.88, t), label: '傍晚柔光' };
     }
-    // 19:30 - 22:30: Night Driving
     if (mins < 1350) {
       const t = (mins - 1170) / 180;
-      return {
-        brightness: lerp(0.74, 0.62, t),
-        mask: lerp(0.24, 0.36, t),
-        clockOpacity: lerp(0.88, 0.82, t),
-        label: '夜间护眼',
-      };
+      return { brightness: lerp(0.74, 0.62, t), mask: lerp(0.24, 0.36, t), clockOpacity: lerp(0.88, 0.82, t), label: '夜间护眼' };
     }
-    // 22:30 - 24:00: Late Night
     const t = (mins - 1350) / 90;
-    return {
-      brightness: lerp(0.62, 0.58, t),
-      mask: lerp(0.36, 0.42, t),
-      clockOpacity: lerp(0.82, 0.78, t),
-      label: '深夜护眼',
-    };
+    return { brightness: lerp(0.62, 0.58, t), mask: lerp(0.36, 0.42, t), clockOpacity: lerp(0.82, 0.78, t), label: '深夜护眼' };
   }
 
   function applyWallpaperBrightness() {
     const now = new Date();
     const profile = computeTimeBrightnessProfile(now);
-
-    // Optional ambient light sensor boost/dim when available in auto mode
-    let luxFactor = 1.0;
-    let luxExtraMask = 0;
-    let luxTag = '';
+    let luxFactor = 1.0, luxExtraMask = 0, luxTag = '';
     if (state.wpBrightnessMode === 'auto' && typeof state.ambientLux === 'number') {
-      if (state.ambientLux < 15) {
-        luxFactor = 0.82;
-        luxExtraMask = 0.12;
-        luxTag = ` · 暗光 ${Math.round(state.ambientLux)}lx`;
-      } else if (state.ambientLux > 450) {
-        luxFactor = 1.08;
-        luxTag = ` · 强光 ${Math.round(state.ambientLux)}lx`;
-      }
+      if (state.ambientLux < 15) { luxFactor = 0.82; luxExtraMask = 0.12; luxTag = ` · 暗光 ${Math.round(state.ambientLux)}lx`; }
+      else if (state.ambientLux > 450) { luxFactor = 1.08; luxTag = ` · 强光 ${Math.round(state.ambientLux)}lx`; }
     }
 
-    let effBrightness;
-    let effMask;
-    let clockOpacity;
-    let summaryText;
-
+    let effBrightness, effMask, clockOpacity, summaryText;
     if (state.wpBrightnessMode === 'auto') {
       effBrightness = clamp(profile.brightness * (state.wpBrightness / 100) * luxFactor, 0.25, 1.3);
       const userMask = state.wpMaskOpacity / 100;
@@ -720,11 +809,8 @@
 
       if (state.wpAutoTheme) {
         const mins = now.getHours() * 60 + now.getMinutes();
-        const shouldBeLight = mins >= 420 && mins < 1110; // 07:00 - 18:30
-        const targetTheme = shouldBeLight ? 'light' : 'dark';
-        if (state.theme !== targetTheme) {
-          applyTheme(targetTheme, true);
-        }
+        const targetTheme = (mins >= 420 && mins < 1110) ? 'light' : 'dark';
+        if (state.theme !== targetTheme) applyTheme(targetTheme, true);
       }
     } else {
       effBrightness = clamp(state.wpBrightness / 100, 0.25, 1.3);
@@ -761,14 +847,10 @@
             if (state.wpBrightnessMode === 'auto') applyWallpaperBrightness();
           }
         });
-        sensor.addEventListener('error', () => {
-          state.ambientLux = null;
-        });
+        sensor.addEventListener('error', () => { state.ambientLux = null; });
         sensor.start();
       }
-    } catch (_) {
-      // Gracefully ignore when browser lacks AmbientLightSensor or permission
-    }
+    } catch (_) {}
   }
 
   // ==================== Adjustable Wallpaper Clock Size Engine ====================
@@ -785,12 +867,9 @@
       el.btnWpToggleDate.classList.toggle('active', state.showClockDate);
       el.btnWpToggleDate.textContent = state.showClockDate ? '日期:开' : '日期:关';
     }
-    if (el.hudClockMeta) {
-      el.hudClockMeta.classList.toggle('hidden', !state.showClockDate);
-    }
+    if (el.hudClockMeta) el.hudClockMeta.classList.toggle('hidden', !state.showClockDate);
     document.querySelectorAll('.wp-size-preset').forEach((btn) => {
-      const target = parseInt(btn.dataset.scale, 10);
-      btn.classList.toggle('active', Math.abs(target - state.clockScale) <= 5);
+      btn.classList.toggle('active', Math.abs(parseInt(btn.dataset.scale, 10) - state.clockScale) <= 5);
     });
     syncStageVisibility();
   }
@@ -799,10 +878,12 @@
   function openWallpaperRightPanel() {
     closePlaylistDrawer(true);
     closeMirrorMoreMenu();
-    el.carLinkSheet.classList.add('hidden');
+    el.carLinkModal.classList.add('hidden');
+    shrinkMasterRailToOrb();
 
     state.wpPanelOpen = true;
     el.wallpaperRightPanel.classList.add('open');
+    wakeOrbIdle();
     renderWallpaperGrid();
     renderCustomWallpaperList();
     applyWallpaperBrightness();
@@ -818,11 +899,8 @@
   }
 
   function toggleWallpaperRightPanel() {
-    if (state.wpPanelOpen) {
-      closeWallpaperRightPanel();
-    } else {
-      openWallpaperRightPanel();
-    }
+    if (state.wpPanelOpen) closeWallpaperRightPanel();
+    else openWallpaperRightPanel();
   }
 
   function resetWpPanelAutoHide() {
@@ -852,7 +930,6 @@
     document.body.classList.toggle('stage-wallpaper', !showActiveVideo);
     document.body.classList.toggle('stage-video', showActiveVideo);
 
-    // Wallpaper layers
     const isCustomImg = !!state.wallpaperMediaId && state.wallpaperMediaKind === 'image';
     const isCustomVid = !!state.wallpaperMediaId && state.wallpaperMediaKind === 'video';
     const hasCustomMedia = isCustomImg || isCustomVid;
@@ -865,78 +942,28 @@
     el.wallpaperImage.classList.toggle('hidden', !showWallpaper || !isCustomImg);
     el.wallpaperVideo.classList.toggle('hidden', !showWallpaper || !isCustomVid);
     if (isCustomVid) {
+      el.wallpaperVideo.muted = true; // Pure silent ambient wallpaper (zero playback controls!)
       if (showWallpaper) el.wallpaperVideo.play().catch(() => {});
       else el.wallpaperVideo.pause();
     }
 
-    // Video layers
     el.mediaVideo.classList.toggle('hidden', !showActiveVideo);
     el.videoEmptyState.classList.toggle('hidden', !showVideoEmpty);
     if (!showActiveVideo) {
       el.playerLoader.classList.add('hidden');
       el.playerErrorOverlay.classList.add('hidden');
     }
-
-    // Home Media Card status sync
-    updateHomeMediaCardUi();
   }
 
-  function updateHomeMediaCardUi() {
-    if (!el.homeMediaSubtitle) return;
-    if (state.homeMediaTarget === 'phone') {
-      el.homeMediaSubtitle.textContent = '直控手机后台音乐（QQ音乐/网易云/汽水）';
-      return;
-    }
-    if (state.playerMode === 'video' && state.currentTrack) {
-      el.homeMediaSubtitle.textContent = `播放中：${state.currentTrack.title || '视频'}`;
-      if (el.btnHomePlayPause) el.btnHomePlayPause.textContent = el.mediaVideo.paused ? '▶' : '❚❚';
-    } else {
-      el.homeMediaSubtitle.textContent = '待播放 · 点击下方打开视频或调壁纸';
-      if (el.btnHomePlayPause) el.btnHomePlayPause.textContent = '▶';
-    }
-  }
-
-  // ==================== Theme, Layout & Fullscreen ====================
+  // ==================== Theme & Layout ====================
   function applyTheme(theme, silent = false) {
     state.theme = theme;
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem(STORAGE_KEYS.theme, theme);
-    el.themeLabel.textContent = theme === 'dark' ? '夜间' : '日间';
-    el.themeIcon.textContent = theme === 'dark' ? '☾' : '☀';
     if (el.railThemeIcon) el.railThemeIcon.textContent = theme === 'dark' ? '☾' : '☀';
-    if (el.btnWpThemeToggle) {
-      el.btnWpThemeToggle.textContent = theme === 'dark' ? '☾ 当前夜间' : '☀ 当前日间';
-    }
+    if (el.btnWpThemeToggle) el.btnWpThemeToggle.textContent = theme === 'dark' ? '☾ 当前夜间' : '☀ 当前日间';
     renderWallpaperGrid();
     if (!silent) applyWallpaperBrightness();
-  }
-
-  function isNativeFullscreen() {
-    return !!(
-      document.fullscreenElement ||
-      document.webkitFullscreenElement ||
-      document.msFullscreenElement
-    );
-  }
-
-  async function requestNativeFullscreen() {
-    const target = document.documentElement;
-    try {
-      if (target.requestFullscreen) await target.requestFullscreen();
-      else if (target.webkitRequestFullscreen) target.webkitRequestFullscreen();
-      else showToast('已切换沉浸铺满视图');
-    } catch (_) {
-      showToast('已切换沉浸铺满视图');
-    }
-    syncFullscreenButtons();
-  }
-
-  async function exitNativeFullscreen() {
-    try {
-      if (document.exitFullscreen) await document.exitFullscreen();
-      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-    } catch (_) {}
-    syncFullscreenButtons();
   }
 
   function closePlaylistDrawer(silent = false) {
@@ -947,43 +974,33 @@
 
   function openPlaylistDrawer(tabName = null) {
     closeWallpaperRightPanel();
+    shrinkMasterRailToOrb();
     el.playlistDrawer.classList.add('open');
     el.playerPanel.classList.add('drawer-open');
     if (tabName) {
-      document.querySelectorAll('.drawer-tab').forEach((t) => {
-        t.classList.toggle('active', t.dataset.tab === tabName);
-      });
+      document.querySelectorAll('.drawer-tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tabName));
       document.querySelectorAll('.drawer-pane').forEach((p) => p.classList.remove('active'));
-      const paneId = tabName === 'streams' ? 'tabStreams' : 'tabPhone';
-      const pane = $(paneId);
+      const pane = $(tabName === 'streams' ? 'tabStreams' : 'tabPhone');
       if (pane) pane.classList.add('active');
     }
     wakeVideoHud(false);
   }
 
-  function setLayoutMode(mode) {
-    const valid = ['home', 'split', 'mirror-only', 'video-only', 'wallpaper-only'];
-    if (!valid.includes(mode)) mode = 'home';
+  function setLayoutMode(mode, keepRailOpen = false) {
+    const valid = ['split', 'mirror-only', 'video-only', 'wallpaper-only'];
+    if (!valid.includes(mode)) mode = 'split';
 
-    if (mode === 'home' || mode === 'split') {
-      state.prevLayoutBeforeFull = mode;
-    }
-
+    if (mode === 'split') state.prevLayoutBeforeFull = 'split';
     if (mode === 'mirror-only' || mode === 'video-only' || mode === 'wallpaper-only') {
       setMirrorFloating(false, true);
     }
 
-    // Close transient popovers cleanly on view switch
     closeMirrorMoreMenu();
-    el.carLinkSheet.classList.add('hidden');
+    el.carLinkModal.classList.add('hidden');
     if (mode === 'wallpaper-only') {
-      // Wallpaper mode ALWAYS enters with ZERO controls visible!
       closeWallpaperRightPanel();
       closePlaylistDrawer(true);
-      // Pause video gently when switching explicitly to pure wallpaper, keeping track resumable
-      if (state.playerMode === 'video' && !el.mediaVideo.paused) {
-        el.mediaVideo.pause();
-      }
+      if (state.playerMode === 'video' && !el.mediaVideo.paused) el.mediaVideo.pause();
     } else if (mode === 'mirror-only') {
       closeWallpaperRightPanel();
       closePlaylistDrawer(true);
@@ -992,38 +1009,22 @@
     }
 
     state.layoutMode = mode;
-    document.body.classList.remove(
-      'layout-home',
-      'layout-split',
-      'layout-mirror-only',
-      'layout-video-only',
-      'layout-wallpaper-only'
-    );
+    document.body.classList.remove('layout-split', 'layout-mirror-only', 'layout-video-only', 'layout-wallpaper-only');
     document.body.classList.add(`layout-${mode}`);
 
-    document.querySelectorAll('.seg-btn, .rail-btn').forEach((btn) => {
+    document.querySelectorAll('.rail-btn[data-layout]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.layout === mode);
     });
+
+    if (!keepRailOpen || mode === 'wallpaper-only') {
+      shrinkMasterRailToOrb();
+    }
 
     syncStageVisibility();
     syncFullscreenButtons();
 
-    if (mode === 'split' || mode === 'home') {
-      updateMirrorWidth();
-    } else {
-      document.body.classList.toggle('compact-dock', window.innerWidth < 860);
-    }
-
-    if (mode === 'split' || mode === 'mirror-only' || mode === 'video-only') {
-      wakeTopDock();
-    } else {
-      clearTimeout(state.dockTimer);
-      document.body.classList.remove('dock-idle');
-    }
-
-    if (state.mirrorActive && (mode === 'home' || mode === 'split' || mode === 'mirror-only')) {
-      resetMirrorHudTimer();
-    }
+    if (mode === 'split') updateMirrorWidth();
+    if (state.mirrorActive && (mode === 'split' || mode === 'mirror-only')) resetMirrorHudTimer();
 
     requestAnimationFrame(() => {
       layoutMirrorCanvas();
@@ -1033,12 +1034,11 @@
   }
 
   function applyFloatRect() {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const w = Math.max(270, Math.min(vw - 24, Math.round(state.floatRect.w)));
-    const h = Math.max(320, Math.min(vh - 24, Math.round(state.floatRect.h)));
-    const x = Math.max(8, Math.min(vw - w - 8, Math.round(state.floatRect.x)));
-    const y = Math.max(8, Math.min(vh - h - 8, Math.round(state.floatRect.y)));
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const w = clamp(Math.round(state.floatRect.w), 300, vw - 24);
+    const h = clamp(Math.round(state.floatRect.h), 360, vh - 24);
+    const x = clamp(Math.round(state.floatRect.x), 8, vw - w - 8);
+    const y = clamp(Math.round(state.floatRect.y), 8, vh - h - 8);
     state.floatRect = { x, y, w, h };
     el.mirrorPanel.style.left = `${x}px`;
     el.mirrorPanel.style.top = `${y}px`;
@@ -1055,11 +1055,11 @@
     if (el.btnMoreFloat) el.btnMoreFloat.classList.toggle('active', floating);
 
     if (floating) {
-      if (state.layoutMode === 'mirror-only' || state.layoutMode === 'video-only' || state.layoutMode === 'wallpaper-only') {
-        state.layoutMode = 'home';
-        document.body.classList.remove('layout-mirror-only', 'layout-video-only', 'layout-wallpaper-only', 'layout-split');
-        document.body.classList.add('layout-home');
-        document.querySelectorAll('.seg-btn, .rail-btn').forEach((b) => b.classList.toggle('active', b.dataset.layout === 'home'));
+      if (state.layoutMode !== 'split') {
+        state.layoutMode = 'split';
+        document.body.classList.remove('layout-mirror-only', 'layout-video-only', 'layout-wallpaper-only');
+        document.body.classList.add('layout-split');
+        document.querySelectorAll('.rail-btn[data-layout]').forEach((b) => b.classList.toggle('active', b.dataset.layout === 'split'));
         syncStageVisibility();
       }
       applyFloatRect();
@@ -1080,58 +1080,17 @@
     });
   }
 
-  function syncFullscreenButtons() {
-    const fs = isNativeFullscreen();
-    el.pageFsLabel.textContent = fs ? '退出全屏' : '全屏';
-    if (el.btnWpPanelFullscreen) {
-      el.btnWpPanelFullscreen.textContent = fs ? '退出全屏' : '⛶ 全屏';
-    }
-    if (el.playerFsLabel) {
-      el.playerFsLabel.textContent = state.layoutMode === 'video-only' ? '退出全屏' : '视频全屏';
-    }
-    if (el.btnMirrorFullscreenTop) {
-      el.btnMirrorFullscreenTop.classList.toggle('active', state.layoutMode === 'mirror-only');
-    }
+  function toggleMirrorFullscreen() {
+    if (state.layoutMode === 'mirror-only') setLayoutMode('split');
+    else { setLayoutMode('mirror-only'); showToast('已进入手机镜像全屏'); }
   }
 
-  async function togglePageFullscreen() {
-    if (isNativeFullscreen()) await exitNativeFullscreen();
-    else await requestNativeFullscreen();
+  function toggleVideoFullscreen() {
+    if (state.layoutMode === 'video-only') setLayoutMode('split');
+    else { setLayoutMode('video-only'); showToast('已进入视频全屏'); }
   }
 
-  async function toggleMirrorFullscreen() {
-    if (state.layoutMode === 'mirror-only') {
-      setLayoutMode(state.prevLayoutBeforeFull || 'home');
-    } else {
-      setLayoutMode('mirror-only');
-      showToast('已进入手机镜像全屏');
-    }
-  }
-
-  async function toggleVideoFullscreen() {
-    if (state.layoutMode === 'video-only') {
-      setLayoutMode(state.prevLayoutBeforeFull || 'split');
-    } else {
-      setLayoutMode('video-only');
-      showToast('已进入视频全屏');
-    }
-  }
-
-  // ==================== Independent Auto-Hide HUD Controllers ====================
-  function wakeTopDock() {
-    if (state.layoutMode === 'home' || state.layoutMode === 'wallpaper-only') return;
-    document.body.classList.remove('dock-idle');
-    clearTimeout(state.dockTimer);
-    const modalOpen = !el.settingsModal.classList.contains('hidden') || !el.m3uModal.classList.contains('hidden');
-    if (modalOpen) return;
-    state.dockTimer = setTimeout(() => {
-      const stillModal = !el.settingsModal.classList.contains('hidden') || !el.m3uModal.classList.contains('hidden');
-      if (!stillModal && state.layoutMode !== 'home' && state.layoutMode !== 'wallpaper-only') {
-        document.body.classList.add('dock-idle');
-      }
-    }, 4500);
-  }
-
+  // ==================== Mirror & Video Auto-Hide HUD Controllers ====================
   function closeMirrorMoreMenu() {
     el.mirrorMoreMenu.classList.add('hidden');
     if (el.btnMirrorMore) el.btnMirrorMore.classList.remove('active');
@@ -1141,15 +1100,11 @@
     state.mirrorHudVisible = true;
     el.mirrorPanel.classList.remove('mirror-hud-hidden');
     clearTimeout(state.mirrorHudTimer);
-    if (scheduleHide) {
-      resetMirrorHudTimer();
-    }
+    if (scheduleHide) resetMirrorHudTimer();
   }
 
   function hideMirrorHud() {
-    if (!el.mirrorMoreMenu.classList.contains('hidden') || !el.carLinkSheet.classList.contains('hidden')) {
-      return;
-    }
+    if (!el.mirrorMoreMenu.classList.contains('hidden')) return;
     if (state.mirrorDragging) return;
     state.mirrorHudVisible = false;
     clearTimeout(state.mirrorHudTimer);
@@ -1158,14 +1113,10 @@
 
   function resetMirrorHudTimer() {
     clearTimeout(state.mirrorHudTimer);
-    if (state.mirrorHudTimeout <= 0) return; // User chose always-visible
+    if (state.mirrorHudTimeout <= 0) return;
     if (!state.mirrorActive && !el.mirrorStandby.classList.contains('hidden')) return;
-    if (!el.mirrorMoreMenu.classList.contains('hidden') || !el.carLinkSheet.classList.contains('hidden')) return;
-    if (state.mirrorDragging) return;
-
-    state.mirrorHudTimer = setTimeout(() => {
-      hideMirrorHud();
-    }, state.mirrorHudTimeout);
+    if (!el.mirrorMoreMenu.classList.contains('hidden') || state.mirrorDragging) return;
+    state.mirrorHudTimer = setTimeout(() => hideMirrorHud(), state.mirrorHudTimeout);
   }
 
   function wakeVideoHud(scheduleHide = true) {
@@ -1173,8 +1124,7 @@
     state.videoHudVisible = true;
     el.playerPanel.classList.remove('video-hud-hidden');
     clearTimeout(state.videoHudTimer);
-    if (!scheduleHide) return;
-    if (el.playlistDrawer.classList.contains('open')) return;
+    if (!scheduleHide || el.playlistDrawer.classList.contains('open')) return;
     state.videoHudTimer = setTimeout(() => {
       if (state.playerMode === 'video' && !el.playlistDrawer.classList.contains('open') && !el.mediaVideo.paused) {
         state.videoHudVisible = false;
@@ -1204,41 +1154,24 @@
     const srcH = rotated ? state.phoneWidth : state.phoneHeight;
     const ratio = srcW > 0 && srcH > 0 ? srcW / srcH : 9 / 19.5;
     const ideal = Math.round(vh * ratio);
-
-    if (state.layoutMode === 'home') {
-      // Reserve >= 62% of stage width for right modular cards so NOTHING squishes or truncates!
-      const minW = Math.min(285, Math.round(vw * 0.28));
-      const maxW = Math.min(390, Math.round(vw * 0.36));
-      return clamp(ideal, minW, Math.max(minW, maxW));
-    }
-
-    const minW = Math.min(320, Math.round(vw * 0.3));
+    const minW = Math.min(340, Math.round(vw * 0.3));
     const maxW = Math.round(vw * 0.54);
     return clamp(ideal, minW, Math.max(minW, maxW));
   }
 
   function updateMirrorWidth() {
-    if (state.mirrorFloating) return;
-    if (state.layoutMode !== 'split' && state.layoutMode !== 'home') return;
+    if (state.mirrorFloating || state.layoutMode !== 'split') return;
     const stageW = el.cockpitStage ? el.cockpitStage.clientWidth : window.innerWidth;
     const vw = stageW > 200 ? stageW : window.innerWidth;
     let px;
-    if (state.widthMode === 'auto') {
-      px = computeAutoMirrorWidth();
-    } else if (state.widthMode === 'custom') {
-      const maxCustom = state.layoutMode === 'home' ? Math.round(vw * 0.52) : Math.round(vw * 0.68);
-      px = clamp(state.customWidthPx, 265, Math.max(265, maxCustom));
-    } else {
-      const pct = parseFloat(state.widthMode) || 35;
-      px = clamp(Math.round((vw * pct) / 100), 265, Math.round(vw * 0.65));
-    }
+    if (state.widthMode === 'auto') px = computeAutoMirrorWidth();
+    else if (state.widthMode === 'custom') px = clamp(state.customWidthPx, 280, Math.round(vw * 0.68));
+    else px = clamp(Math.round((vw * (parseFloat(state.widthMode) || 35)) / 100), 280, Math.round(vw * 0.66));
     document.documentElement.style.setProperty('--mirror-width', `${px}px`);
-    document.body.classList.toggle('compact-dock', window.innerWidth - px < 760);
     layoutMirrorCanvas();
     resizeWallpaperCanvas();
   }
 
-  // Exact dead-center sizing for <canvas> & MJPEG
   function layoutMirrorCanvas() {
     const vw = el.mirrorViewport.clientWidth;
     const vh = el.mirrorViewport.clientHeight;
@@ -1250,9 +1183,7 @@
       const rotated = state.mirrorRotation % 180 !== 0;
       const boxW = rotated ? natH : natW;
       const boxH = rotated ? natW : natH;
-      const scale = state.mirrorFit === 'cover'
-        ? Math.max(vw / boxW, vh / boxH)
-        : Math.min(vw / boxW, vh / boxH);
+      const scale = state.mirrorFit === 'cover' ? Math.max(vw / boxW, vh / boxH) : Math.min(vw / boxW, vh / boxH);
       el.mirrorMjpeg.style.width = `${Math.round(natW * scale)}px`;
       el.mirrorMjpeg.style.height = `${Math.round(natH * scale)}px`;
       el.mirrorMjpeg.style.transform = `rotate(${state.mirrorRotation}deg)`;
@@ -1261,21 +1192,17 @@
 
     const cw = el.mirrorCanvas.width || state.phoneWidth || 720;
     const ch = el.mirrorCanvas.height || state.phoneHeight || 1600;
-    const scale = state.mirrorFit === 'cover'
-      ? Math.max(vw / cw, vh / ch)
-      : Math.min(vw / cw, vh / ch);
+    const scale = state.mirrorFit === 'cover' ? Math.max(vw / cw, vh / ch) : Math.min(vw / cw, vh / ch);
     el.mirrorCanvas.style.width = `${Math.max(1, Math.round(cw * scale))}px`;
     el.mirrorCanvas.style.height = `${Math.max(1, Math.round(ch * scale))}px`;
     el.mirrorCanvas.style.transform = 'none';
   }
 
   function setupSplitResizer() {
-    let dragging = false;
-    let pointerId = null;
+    let dragging = false, pointerId = null;
 
     el.splitResizer.addEventListener('pointerdown', (e) => {
-      if (state.mirrorFloating) return;
-      if (state.layoutMode !== 'split' && state.layoutMode !== 'home') return;
+      if (state.mirrorFloating || state.layoutMode !== 'split') return;
       dragging = true;
       pointerId = e.pointerId;
       document.body.classList.add('resizing');
@@ -1286,15 +1213,12 @@
     el.splitResizer.addEventListener('pointermove', (e) => {
       if (!dragging || e.pointerId !== pointerId) return;
       const stageRect = el.cockpitStage.getBoundingClientRect();
-      const rawW = e.clientX - stageRect.left;
-      const maxW = state.layoutMode === 'home' ? Math.round(stageRect.width * 0.56) : Math.round(stageRect.width * 0.7);
-      const clamped = clamp(Math.round(rawW), 265, Math.max(265, maxW));
+      const clamped = clamp(Math.round(e.clientX - stageRect.left), 280, Math.round(stageRect.width * 0.7));
       state.widthMode = 'custom';
       state.customWidthPx = clamped;
       localStorage.setItem(STORAGE_KEYS.widthMode, 'custom');
       localStorage.setItem(STORAGE_KEYS.mirrorWidth, String(clamped));
       document.documentElement.style.setProperty('--mirror-width', `${clamped}px`);
-      document.body.classList.toggle('compact-dock', window.innerWidth - clamped < 760);
       syncConfigPills();
       layoutMirrorCanvas();
       resizeWallpaperCanvas();
@@ -1307,10 +1231,8 @@
       document.body.classList.remove('resizing');
       scheduleViewportHint(true);
     };
-
     el.splitResizer.addEventListener('pointerup', finishSplitDrag);
     el.splitResizer.addEventListener('pointercancel', finishSplitDrag);
-
     el.splitResizer.addEventListener('dblclick', () => {
       state.widthMode = 'auto';
       localStorage.setItem(STORAGE_KEYS.widthMode, 'auto');
@@ -1320,93 +1242,65 @@
       showToast('已按手机画面比例贴合左侧宽度');
     });
 
-    // Free-Float Window Drag (Top Bar) + Corner Resize
+    // Free-Float Window Drag & Corner Resize
     if (el.mirrorDragBar) {
-      let moving = false;
-      let movePid = null;
-      let startX = 0, startY = 0, originX = 0, originY = 0;
-
+      let moving = false, movePid = null, startX = 0, startY = 0, originX = 0, originY = 0;
       el.mirrorDragBar.addEventListener('pointerdown', (e) => {
-        if (!state.mirrorFloating) return;
-        if (e.target.closest('button')) return;
-        moving = true;
-        state.mirrorDragging = true;
-        movePid = e.pointerId;
-        startX = e.clientX;
-        startY = e.clientY;
-        originX = state.floatRect.x;
-        originY = state.floatRect.y;
+        if (!state.mirrorFloating || e.target.closest('button')) return;
+        moving = true; state.mirrorDragging = true; movePid = e.pointerId;
+        startX = e.clientX; startY = e.clientY; originX = state.floatRect.x; originY = state.floatRect.y;
         showMirrorHud(false);
         try { el.mirrorDragBar.setPointerCapture(e.pointerId); } catch (_) {}
         e.preventDefault();
       });
-
       el.mirrorDragBar.addEventListener('pointermove', (e) => {
         if (!moving || e.pointerId !== movePid) return;
         state.floatRect.x = originX + (e.clientX - startX);
         state.floatRect.y = originY + (e.clientY - startY);
         applyFloatRect();
       });
-
       const stopMove = (e) => {
         if (!moving || e.pointerId !== movePid) return;
-        moving = false;
-        state.mirrorDragging = false;
-        movePid = null;
-        resetMirrorHudTimer();
+        moving = false; state.mirrorDragging = false; movePid = null; resetMirrorHudTimer();
       };
       el.mirrorDragBar.addEventListener('pointerup', stopMove);
       el.mirrorDragBar.addEventListener('pointercancel', stopMove);
     }
 
     if (el.mirrorCornerResizer) {
-      let resizing = false;
-      let resPid = null;
-      let startX = 0, startY = 0, originW = 0, originH = 0;
-
+      let resizing = false, resPid = null, startX = 0, startY = 0, originW = 0, originH = 0;
       el.mirrorCornerResizer.addEventListener('pointerdown', (e) => {
         if (!state.mirrorFloating) return;
-        resizing = true;
-        state.mirrorDragging = true;
-        resPid = e.pointerId;
-        startX = e.clientX;
-        startY = e.clientY;
-        originW = state.floatRect.w;
-        originH = state.floatRect.h;
+        resizing = true; state.mirrorDragging = true; resPid = e.pointerId;
+        startX = e.clientX; startY = e.clientY; originW = state.floatRect.w; originH = state.floatRect.h;
         showMirrorHud(false);
         try { el.mirrorCornerResizer.setPointerCapture(e.pointerId); } catch (_) {}
-        e.preventDefault();
-        e.stopPropagation();
+        e.preventDefault(); e.stopPropagation();
       });
-
       el.mirrorCornerResizer.addEventListener('pointermove', (e) => {
         if (!resizing || e.pointerId !== resPid) return;
         state.floatRect.w = originW + (e.clientX - startX);
         state.floatRect.h = originH + (e.clientY - startY);
-        applyFloatRect();
-        layoutMirrorCanvas();
+        applyFloatRect(); layoutMirrorCanvas();
       });
-
       const stopResize = (e) => {
         if (!resizing || e.pointerId !== resPid) return;
-        resizing = false;
-        state.mirrorDragging = false;
-        resPid = null;
-        scheduleViewportHint(true);
-        resetMirrorHudTimer();
+        resizing = false; state.mirrorDragging = false; resPid = null;
+        scheduleViewportHint(true); resetMirrorHudTimer();
       };
       el.mirrorCornerResizer.addEventListener('pointerup', stopResize);
       el.mirrorCornerResizer.addEventListener('pointercancel', stopResize);
     }
   }
 
-  // ==================== Mirror Streaming Engine (WebSocket + MJPEG) ====================
+  // ==================== Mirror Streaming Engine ====================
   const mirrorCtx = el.mirrorCanvas.getContext('2d', { alpha: false });
 
   function updateMirrorStatus(status, text) {
     el.mirrorStatusDot.className = `status-dot ${status}`;
     el.mirrorStatusText.textContent = text;
     if (el.railStatusDot) el.railStatusDot.className = `status-dot ${status}`;
+    if (el.orbStatusDot) el.orbStatusDot.className = `orb-status-dot ${status}`;
     if (el.railStatusLabel) {
       el.railStatusLabel.textContent = status === 'connected' ? '在线' : (status === 'offline' ? '离线' : '待连');
     }
@@ -1417,38 +1311,27 @@
     el.mirrorViewport.classList.add(`fit-${state.mirrorFit}`);
     if (el.btnMoreFitContain) el.btnMoreFitContain.classList.toggle('active', state.mirrorFit === 'contain');
     if (el.btnMoreFitCover) el.btnMoreFitCover.classList.toggle('active', state.mirrorFit === 'cover');
-    if (el.mirrorRotateLabel) {
-      el.mirrorRotateLabel.textContent = state.mirrorRotation === 0 ? '旋转 90°' : `已旋转 ${state.mirrorRotation}°`;
-    }
+    if (el.mirrorRotateLabel) el.mirrorRotateLabel.textContent = state.mirrorRotation === 0 ? '旋转 90°' : `已旋转 ${state.mirrorRotation}°`;
     layoutMirrorCanvas();
   }
 
   function drawBitmapToMirror(bitmap) {
-    if (state.mirrorFrozen) {
-      if (bitmap.close) bitmap.close();
-      return;
-    }
+    if (state.mirrorFrozen) { if (bitmap.close) bitmap.close(); return; }
 
     const rot = state.mirrorRotation;
     const rotated = rot % 180 !== 0;
-    const bw = bitmap.width;
-    const bh = bitmap.height;
+    const bw = bitmap.width, bh = bitmap.height;
 
     let sizeChanged = false;
     if (bw !== state.phoneWidth || bh !== state.phoneHeight) {
-      state.phoneWidth = bw;
-      state.phoneHeight = bh;
-      sizeChanged = true;
+      state.phoneWidth = bw; state.phoneHeight = bh; sizeChanged = true;
       if (state.widthMode === 'auto') updateMirrorWidth();
     }
 
     const targetW = rotated ? bh : bw;
     const targetH = rotated ? bw : bh;
-
     if (el.mirrorCanvas.width !== targetW || el.mirrorCanvas.height !== targetH) {
-      el.mirrorCanvas.width = targetW;
-      el.mirrorCanvas.height = targetH;
-      sizeChanged = true;
+      el.mirrorCanvas.width = targetW; el.mirrorCanvas.height = targetH; sizeChanged = true;
     }
 
     mirrorCtx.save();
@@ -1463,7 +1346,6 @@
     if (sizeChanged) layoutMirrorCanvas();
     if (bitmap.close) bitmap.close();
 
-    // First valid frame received -> hide standby & start Mirror HUD auto-hide countdown!
     if (!state.mirrorActive) {
       state.mirrorActive = true;
       state.hadLiveFrame = true;
@@ -1475,7 +1357,7 @@
 
       if (state.autoCollapsedByStop && (state.layoutMode === 'wallpaper-only' || state.layoutMode === 'video-only')) {
         state.autoCollapsedByStop = false;
-        setLayoutMode(state.prevLayoutBeforeStop || 'home');
+        setLayoutMode(state.prevLayoutBeforeStop || 'split');
         showToast('手机已恢复屏幕镜像，已自动切回投屏视图');
       }
     }
@@ -1493,24 +1375,14 @@
 
   function decodeAndRenderBlob(blob) {
     state.lastRawBlob = blob;
-    if (state.decodingFrame) {
-      state.pendingBlob = blob;
-      return;
-    }
+    if (state.decodingFrame) { state.pendingBlob = blob; return; }
     state.decodingFrame = true;
     const finish = () => {
       state.decodingFrame = false;
-      if (state.pendingBlob) {
-        const next = state.pendingBlob;
-        state.pendingBlob = null;
-        decodeAndRenderBlob(next);
-      }
+      if (state.pendingBlob) { const next = state.pendingBlob; state.pendingBlob = null; decodeAndRenderBlob(next); }
     };
-
     if (typeof createImageBitmap === 'function') {
-      createImageBitmap(blob)
-        .then((bmp) => { drawBitmapToMirror(bmp); finish(); })
-        .catch(finish);
+      createImageBitmap(blob).then((bmp) => { drawBitmapToMirror(bmp); finish(); }).catch(finish);
     } else {
       const url = URL.createObjectURL(blob);
       const img = new Image();
@@ -1522,10 +1394,7 @@
 
   function stopMirrorStream() {
     clearTimeout(state.wsReconnectTimer);
-    if (state.ws) {
-      try { state.ws.close(); } catch (_) {}
-      state.ws = null;
-    }
+    if (state.ws) { try { state.ws.close(); } catch (_) {} state.ws = null; }
     el.mirrorMjpeg.src = '';
     el.mirrorMjpeg.classList.add('hidden');
     el.mirrorCanvas.classList.remove('hidden');
@@ -1555,15 +1424,12 @@
     }
 
     el.standbyProtocol.textContent = 'WebSocket 低延迟';
-    const wsUrl = buildWsUrl();
     updateMirrorStatus('connecting', '连接手机中…');
-
     let ws;
-    try { ws = new WebSocket(wsUrl); }
+    try { ws = new WebSocket(buildWsUrl()); }
     catch (_) { scheduleReconnect(); return; }
     ws.binaryType = 'blob';
     state.ws = ws;
-
     let pingInterval = null;
 
     ws.onopen = () => {
@@ -1572,16 +1438,13 @@
       el.standbyStateLabel.textContent = '已连接手机，等待开始屏幕镜像';
       scheduleViewportHint(true);
       pingInterval = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
-        }
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
       }, 3000);
     };
 
     ws.onmessage = (evt) => {
-      if (typeof evt.data === 'string') {
-        handleServerMessage(evt.data);
-      } else if (evt.data instanceof Blob) {
+      if (typeof evt.data === 'string') handleServerMessage(evt.data);
+      else if (evt.data instanceof Blob) {
         decodeAndRenderBlob(evt.data);
         if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"ack"}');
       }
@@ -1592,6 +1455,7 @@
       state.mirrorConnected = false;
       state.mirrorActive = false;
       el.mirrorMetrics.textContent = '';
+      el.mirrorBgPausedBanner.classList.add('hidden');
       updateMirrorStatus('offline', '已断联');
       const keepReason = state.playerMode === 'video'
         ? '手机已断联 · 浏览器独立续播当前视频'
@@ -1605,9 +1469,7 @@
 
   function scheduleReconnect() {
     clearTimeout(state.wsReconnectTimer);
-    state.wsReconnectTimer = setTimeout(() => {
-      if (state.transport === 'ws') startMirrorStream();
-    }, 2000);
+    state.wsReconnectTimer = setTimeout(() => { if (state.transport === 'ws') startMirrorStream(); }, 2000);
   }
 
   function handleServerMessage(raw) {
@@ -1626,27 +1488,27 @@
         rememberPhoneHost(state.activeHost, msg.phoneName);
       }
       if (msg.width && msg.height) {
-        state.phoneWidth = msg.width;
-        state.phoneHeight = msg.height;
+        state.phoneWidth = msg.width; state.phoneHeight = msg.height;
         if (state.widthMode === 'auto') updateMirrorWidth();
+      }
+      if (typeof msg.capturedContentVisible === 'boolean') {
+        state.capturedContentVisible = msg.capturedContentVisible;
+        const showBgBanner = msg.mirrorActive !== false && !msg.capturedContentVisible;
+        el.mirrorBgPausedBanner.classList.toggle('hidden', !showBgBanner);
       }
       if (msg.mirrorActive === false) {
         state.mirrorActive = false;
         el.mirrorMetrics.textContent = '';
+        el.mirrorBgPausedBanner.classList.add('hidden');
         updateMirrorStatus('connecting', '待屏幕镜像');
-        const reason = state.playerMode === 'video'
-          ? '屏幕镜像已停 · 视频独立继续播'
-          : '屏幕镜像已停止 · 保持壁纸';
+        const reason = state.playerMode === 'video' ? '屏幕镜像已停 · 视频继续播' : '屏幕镜像已停止 · 保持壁纸';
         handleMirrorStoppedOrOffline(reason, false);
       }
       if (typeof msg.touchControlEnabled === 'boolean') {
         state.touchServiceEnabled = msg.touchControlEnabled;
         updateTouchControlUi();
       }
-      if (msg.config) {
-        state.config = { ...state.config, ...msg.config };
-        syncConfigPills();
-      }
+      if (msg.config) { state.config = { ...state.config, ...msg.config }; syncConfigPills(); }
       return;
     }
 
@@ -1667,17 +1529,9 @@
       state.dlnaSavedTime = 0;
 
       if (directUrl) {
-        try {
-          localStorage.setItem(STORAGE_KEYS.lastDlnaVideo, JSON.stringify({
-            title: msg.title || '视频直推',
-            directUrl,
-            isHls,
-            savedAt: Date.now(),
-          }));
-        } catch (_) {}
+        try { localStorage.setItem(STORAGE_KEYS.lastDlnaVideo, JSON.stringify({ title: msg.title || '视频直推', directUrl, isHls, savedAt: Date.now() })); } catch (_) {}
       }
 
-      // Ensure video is visibly displayed if user was on pure wallpaper or mirror-only
       if (state.layoutMode === 'mirror-only' || state.layoutMode === 'wallpaper-only') {
         setLayoutMode(state.mirrorActive ? 'split' : 'video-only');
       }
@@ -1713,8 +1567,8 @@
       return;
     }
 
-    if (msg.type === 'touch_notice' && msg.message) { showToast(msg.message, 3200); return; }
-    if (msg.type === 'launch_result' && msg.message) { showToast(msg.message, 2600); return; }
+    if (msg.type === 'touch_notice' && msg.message) { showToast(msg.message, 3400); return; }
+    if (msg.type === 'launch_result' && msg.message) { showToast(msg.message, 3200); return; }
 
     if (msg.type === 'play_media' && msg.url) {
       if (state.layoutMode === 'wallpaper-only' || state.layoutMode === 'mirror-only') {
@@ -1733,9 +1587,7 @@
     }
 
     if (msg.type === 'playlist_updated') {
-      loadStreamsFromServer();
-      loadPhoneMedia();
-      loadPhoneWallpapers();
+      loadStreamsFromServer(); loadPhoneMedia(); loadPhoneWallpapers();
     }
   }
 
@@ -1745,16 +1597,14 @@
     clearTimeout(state.viewportReportTimer);
     const sendNow = () => {
       if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-      const vw = el.mirrorViewport.clientWidth;
-      const vh = el.mirrorViewport.clientHeight;
+      const vw = el.mirrorViewport.clientWidth, vh = el.mirrorViewport.clientHeight;
       if (vw < 120 || vh < 120) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rotated = state.mirrorRotation % 180 !== 0;
       const physW = Math.round((rotated ? vh : vw) * dpr);
       const physH = Math.round((rotated ? vw : vh) * dpr);
       if (!immediate && Math.abs(physW - state.lastReportedVpW) < 20 && Math.abs(physH - state.lastReportedVpH) < 20) return;
-      state.lastReportedVpW = physW;
-      state.lastReportedVpH = physH;
+      state.lastReportedVpW = physW; state.lastReportedVpH = physH;
       sendWsCommand({ type: 'viewport_size', width: physW, height: physH });
     };
     if (immediate) sendNow();
@@ -1769,7 +1619,6 @@
       el.miniDisconnectPill.classList.add('hidden');
       return;
     }
-
     el.standbyStateLabel.textContent = state.lastDisconnectReason;
     el.miniDisconnectText.textContent = state.lastDisconnectReason;
     el.miniDisconnectDot.className = `status-dot ${state.lastDisconnectOffline ? 'offline' : 'connecting'}`;
@@ -1820,7 +1669,7 @@
     applyDisconnectPromptUi();
   }
 
-  // ==================== Reverse Touch Control & CarLink Launcher ====================
+  // ==================== Reverse Touch Control & CarLink / Phone Music Modal ====================
   function updateTouchControlUi() {
     const active = state.touchServiceEnabled && state.touchInteractive;
     el.mirrorViewport.classList.toggle('touch-ready', active);
@@ -1828,13 +1677,13 @@
 
     if (!state.touchServiceEnabled) {
       el.touchBtnLabel.textContent = '待授权';
-      el.carLinkTouchBadge.textContent = '提示：在手机 App 开启无障碍后可在车机直接点滑手机';
+      el.carLinkTouchBadge.textContent = '提示：手机开启「无障碍」可反向点滑；小米开启「后台弹出」可远程拉起 CarWith';
     } else if (state.touchInteractive) {
       el.touchBtnLabel.textContent = '触控开';
-      el.carLinkTouchBadge.textContent = '反向触控已就绪 · 可直接在投屏画面点滑操作';
+      el.carLinkTouchBadge.textContent = '反向触控已就绪 · 点击下方直接启动手机车联或导航';
     } else {
       el.touchBtnLabel.textContent = '触控关';
-      el.carLinkTouchBadge.textContent = '反向触控已临时暂停（点击底部触控键恢复）';
+      el.carLinkTouchBadge.textContent = '反向触控已临时暂停（点投屏底部「触控」恢复）';
     }
   }
 
@@ -1844,6 +1693,16 @@
       return true;
     }
     return false;
+  }
+
+  function sendPhoneMediaAction(action) {
+    if (!sendWsCommand({ type: 'phone_media', action })) {
+      fetch(apiUrl('/api/phone/media'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      }).catch(() => {});
+    }
   }
 
   function spawnTouchRipple(clientX, clientY) {
@@ -1863,7 +1722,6 @@
     const u = (clientX - rect.left) / rect.width;
     const v = (clientY - rect.top) / rect.height;
     if (u < 0 || u > 1 || v < 0 || v > 1) return null;
-
     const rot = state.mirrorRotation % 360;
     let nx = u, ny = v;
     if (rot === 90) { nx = v; ny = 1 - u; }
@@ -1873,21 +1731,15 @@
   }
 
   function setupMirrorReverseTouch() {
-    let activePointerId = null;
-    let downTime = 0, startClientX = 0, startClientY = 0;
-    let points = [];
+    let activePointerId = null, downTime = 0, startClientX = 0, startClientY = 0, points = [];
 
     const onDown = (e) => {
-      if (!el.carLinkSheet.classList.contains('hidden')) return;
       if (!el.mirrorMoreMenu.classList.contains('hidden')) {
-        closeMirrorMoreMenu();
-        resetMirrorHudTimer();
-        return;
+        closeMirrorMoreMenu(); resetMirrorHudTimer(); return;
       }
       if (e.target.closest('.panel-hud') || e.target.closest('.mirror-edge-reveal') || e.target.closest('.mirror-standby')) return;
       if (e.button !== undefined && e.button !== 0) return;
 
-      // If mirror is not active or reverse touch is disabled, tapping screen toggles Mirror HUD!
       if (!state.mirrorActive || !state.touchInteractive || !state.touchServiceEnabled) {
         if (state.mirrorHudVisible) hideMirrorHud();
         else showMirrorHud(true);
@@ -1901,15 +1753,10 @@
         return;
       }
 
-      activePointerId = e.pointerId;
-      downTime = performance.now();
-      startClientX = e.clientX;
-      startClientY = e.clientY;
-      points = [norm];
+      activePointerId = e.pointerId; downTime = performance.now();
+      startClientX = e.clientX; startClientY = e.clientY; points = [norm];
       spawnTouchRipple(e.clientX, e.clientY);
-      if (el.mirrorViewport.setPointerCapture) {
-        try { el.mirrorViewport.setPointerCapture(e.pointerId); } catch (_) {}
-      }
+      if (el.mirrorViewport.setPointerCapture) { try { el.mirrorViewport.setPointerCapture(e.pointerId); } catch (_) {} }
     };
 
     const onMove = (e) => {
@@ -1930,21 +1777,11 @@
 
       const elapsed = Math.max(40, Math.round(performance.now() - downTime));
       const distPx = Math.hypot(e.clientX - startClientX, e.clientY - startClientY);
-
       if (distPx < 10 || points.length < 2) {
         const pt = points[0];
-        sendWsCommand({
-          type: 'touch_tap',
-          x: Number(pt.x.toFixed(4)),
-          y: Number(pt.y.toFixed(4)),
-          duration: elapsed >= 380 ? Math.min(1200, elapsed) : 55,
-        });
+        sendWsCommand({ type: 'touch_tap', x: Number(pt.x.toFixed(4)), y: Number(pt.y.toFixed(4)), duration: elapsed >= 380 ? Math.min(1200, elapsed) : 55 });
       } else {
-        sendWsCommand({
-          type: 'touch_swipe',
-          points: points.map((p) => ({ x: Number(p.x.toFixed(4)), y: Number(p.y.toFixed(4)) })),
-          duration: clamp(elapsed, 80, 1200),
-        });
+        sendWsCommand({ type: 'touch_swipe', points: points.map((p) => ({ x: Number(p.x.toFixed(4)), y: Number(p.y.toFixed(4)) })), duration: clamp(elapsed, 80, 1200) });
         spawnTouchRipple(e.clientX, e.clientY);
       }
       points = [];
@@ -1954,6 +1791,14 @@
     el.mirrorViewport.addEventListener('pointermove', onMove);
     el.mirrorViewport.addEventListener('pointerup', onUpOrCancel);
     el.mirrorViewport.addEventListener('pointercancel', onUpOrCancel);
+  }
+
+  function openCarLinkModal() {
+    shrinkMasterRailToOrb();
+    closeWallpaperRightPanel();
+    closeMirrorMoreMenu();
+    el.carLinkModal.classList.remove('hidden');
+    loadCarLinkApps();
   }
 
   async function loadCarLinkApps() {
@@ -1968,11 +1813,9 @@
 
   function renderCarLinkApps() {
     if (!state.carLinkApps.length) {
-      el.carLinkAppGrid.innerHTML = '<div class="empty-hint">未读取到手机车联应用列表，请确认手机端 App 正在运行。</div>';
-      if (el.homeCarLinkGrid) el.homeCarLinkGrid.innerHTML = '<div class="empty-hint compact-empty">暂无车联应用</div>';
+      el.carLinkAppGrid.innerHTML = '<div class="empty-hint">未读取到手机车联应用列表，请确认手机端 App 处于运行状态。</div>';
       return;
     }
-
     el.carLinkAppGrid.innerHTML = state.carLinkApps.map((app) => {
       const tag = app.installed ? (app.subtitle || '已安装') : '未安装';
       return `
@@ -1986,47 +1829,14 @@
 
     el.carLinkAppGrid.querySelectorAll('.carlink-app-tile').forEach((tile) => {
       tile.addEventListener('click', () => {
-        if (tile.dataset.installed !== '1') {
-          showToast(`手机尚未安装「${tile.dataset.name}」`);
-          return;
-        }
+        if (tile.dataset.installed !== '1') { showToast(`手机尚未安装「${tile.dataset.name}」`); return; }
         launchPhoneApp(tile.dataset.pkg, tile.dataset.name);
       });
     });
-
-    if (el.homeCarLinkGrid) {
-      const installed = state.carLinkApps.filter((a) => a.installed);
-      const displayApps = (installed.length ? installed : state.carLinkApps).slice(0, 8);
-      el.homeCarLinkGrid.innerHTML = displayApps.map((app) => {
-        const shortName = app.name
-          .replace(/^百度\s*/, '')
-          .replace(/^小米\s*/, '')
-          .replace(/^华为\s*HiCar.*/, 'HiCar')
-          .replace(/^OPPO\s*/, '')
-          .replace(/^vivo\s*/, '');
-        return `
-        <div class="home-app-chip ${app.installed ? '' : 'not-installed'}"
-             data-pkg="${escapeHtml(app.packageName)}" data-name="${escapeHtml(app.name)}" data-installed="${app.installed ? '1' : '0'}" title="${escapeHtml(app.name)}">
-          <div class="carlink-icon" style="background:${escapeHtml(app.accentHex || '#2dd4bf')}">${escapeHtml(app.iconText || '车')}</div>
-          <div class="home-app-name">${escapeHtml(shortName)}</div>
-        </div>`;
-      }).join('');
-
-      el.homeCarLinkGrid.querySelectorAll('.home-app-chip').forEach((chip) => {
-        chip.addEventListener('click', () => {
-          if (chip.dataset.installed !== '1') {
-            showToast(`手机尚未安装「${chip.dataset.name}」`);
-            return;
-          }
-          launchPhoneApp(chip.dataset.pkg, chip.dataset.name);
-        });
-      });
-    }
   }
 
   async function launchPhoneApp(packageName, name) {
-    el.carLinkSheet.classList.add('hidden');
-    resetMirrorHudTimer();
+    el.carLinkModal.classList.add('hidden');
     showToast(`正在手机端启动「${name}」…`);
     if (sendWsCommand({ type: 'launch_app', packageName })) return;
     try {
@@ -2036,10 +1846,8 @@
         body: JSON.stringify({ packageName }),
       });
       const data = await resp.json();
-      if (data.message) showToast(data.message);
-    } catch (_) {
-      showToast('启动指令发送失败，请检查与手机的局域网连接');
-    }
+      if (data.message) showToast(data.message, 3400);
+    } catch (_) { showToast('启动指令发送失败，请检查与手机的局域网连接'); }
   }
 
   // ==================== Server REST API ====================
@@ -2057,10 +1865,7 @@
         state.touchServiceEnabled = data.touchControlEnabled;
         updateTouchControlUi();
       }
-      if (data.config) {
-        state.config = { ...state.config, ...data.config };
-        syncConfigPills();
-      }
+      if (data.config) { state.config = { ...state.config, ...data.config }; syncConfigPills(); }
       renderLanAddresses(data.addresses || [], data.port || location.port || 8080);
     } catch (_) {
       el.lanAddressesBox.innerHTML = `<div class="addr-item"><div><div class="addr-url">${escapeHtml(location.origin)}</div><div class="addr-label">当前访问地址</div></div></div>`;
@@ -2080,7 +1885,6 @@
         </div>
         <button class="mini-pill-btn copy-addr-btn" data-url="http://${escapeHtml(item.ip)}:${escapeHtml(port)}">复制</button>
       </div>`).join('');
-
     el.lanAddressesBox.querySelectorAll('.copy-addr-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (navigator.clipboard) navigator.clipboard.writeText(btn.dataset.url).catch(() => {});
@@ -2093,26 +1897,15 @@
     state.config = { ...state.config, ...partial };
     syncConfigPills();
     try {
-      await fetch(apiUrl('/api/config'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(state.config),
-      });
+      await fetch(apiUrl('/api/config'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state.config) });
       const resLabel = state.config.maxSide === 0 ? '自动适配界面' : `${state.config.maxSide}p`;
       showToast(`已应用投屏参数：${resLabel} · ${state.config.fps}Hz · 画质 ${state.config.quality}%`);
       if (state.config.maxSide === 0) scheduleViewportHint(true);
-    } catch (_) {
-      showToast('参数已记录（等待手机服务响应）');
-    }
+    } catch (_) { showToast('参数已记录（等待手机服务响应）'); }
   }
 
-  // ==================== Wallpaper Media & Offline Cache Engine ====================
-  function destroyHls() {
-    if (state.hls) {
-      state.hls.destroy();
-      state.hls = null;
-    }
-  }
+  // ==================== Pure Live Wallpaper Engine (ZERO Playback Controls!) ====================
+  function destroyHls() { if (state.hls) { state.hls.destroy(); state.hls = null; } }
 
   function stopWallpaperMediaElements() {
     el.wallpaperVideo.pause();
@@ -2121,50 +1914,29 @@
     el.wallpaperVideo.classList.add('hidden');
     el.wallpaperImage.removeAttribute('src');
     el.wallpaperImage.classList.add('hidden');
-    el.btnWallpaperMute.classList.add('hidden');
-    if (state.activeWallpaperBlobUrl) {
-      URL.revokeObjectURL(state.activeWallpaperBlobUrl);
-      state.activeWallpaperBlobUrl = null;
-    }
+    if (state.activeWallpaperBlobUrl) { URL.revokeObjectURL(state.activeWallpaperBlobUrl); state.activeWallpaperBlobUrl = null; }
   }
 
-  function updateWallpaperMuteUi() {
-    el.wallpaperVideo.muted = state.wallpaperMuted;
-    el.btnWallpaperMute.textContent = state.wallpaperMuted ? '壁纸静音' : '壁纸有声';
-    el.btnWallpaperMute.classList.toggle('active', !state.wallpaperMuted);
-  }
-
-  function stopVideoPlayback(backToWallpaper = true) {
+  function stopVideoPlayback() {
     destroyHls();
     el.mediaVideo.pause();
     el.mediaVideo.removeAttribute('src');
     el.mediaVideo.load();
-    if (state.dlnaActive) {
-      state.dlnaActive = false;
-      syncDlnaStateToPhone('STOPPED', true);
-    }
+    if (state.dlnaActive) { state.dlnaActive = false; syncDlnaStateToPhone('STOPPED', true); }
     state.currentTrack = null;
     state.playerMode = 'wallpaper';
     el.btnPlayPause.textContent = '▶';
-    if (backToWallpaper && state.layoutMode === 'video-only') {
-      // Stay on video-only showing clean video launcher card (keeping Video and Wallpaper distinct!)
-    }
     syncStageVisibility();
     highlightPlayingItems();
   }
 
   function enterWallpaperMode(wpId) {
     stopWallpaperMediaElements();
-    if (state.playerMode === 'video' && state.layoutMode !== 'wallpaper-only') {
-      stopVideoPlayback(false);
-    }
+    if (state.playerMode === 'video' && state.layoutMode !== 'wallpaper-only') stopVideoPlayback();
     state.wallpaperMediaId = '';
     state.wallpaperMediaKind = '';
     localStorage.setItem(STORAGE_KEYS.wallpaperMediaId, '');
-    if (wpId) {
-      state.wallpaperId = wpId;
-      localStorage.setItem(STORAGE_KEYS.wallpaper, wpId);
-    }
+    if (wpId) { state.wallpaperId = wpId; localStorage.setItem(STORAGE_KEYS.wallpaper, wpId); }
     syncStageVisibility();
     renderWallpaperGrid();
     renderCustomWallpaperList();
@@ -2173,9 +1945,7 @@
   async function applyMediaWallpaper(item, options = {}) {
     if (!item) return;
     stopWallpaperMediaElements();
-    if (state.playerMode === 'video' && state.layoutMode !== 'wallpaper-only') {
-      stopVideoPlayback(false);
-    }
+    if (state.playerMode === 'video' && state.layoutMode !== 'wallpaper-only') stopVideoPlayback();
 
     state.wallpaperMediaId = String(item.id);
     localStorage.setItem(STORAGE_KEYS.wallpaperMediaId, state.wallpaperMediaId);
@@ -2188,25 +1958,19 @@
       playUrl = state.activeWallpaperBlobUrl;
       mimeType = cached.mimeType || mimeType;
     }
-
-    if (!playUrl) {
-      enterWallpaperMode(state.wallpaperId);
-      return;
-    }
+    if (!playUrl) { enterWallpaperMode(state.wallpaperId); return; }
 
     const isImage = /^image\//i.test(mimeType) || /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(item.title || '');
     if (isImage) {
       state.wallpaperMediaKind = 'image';
       el.wallpaperImage.src = playUrl;
       el.wallpaperImage.classList.remove('hidden');
-      el.btnWallpaperMute.classList.add('hidden');
     } else {
       state.wallpaperMediaKind = 'video';
       el.wallpaperVideo.src = playUrl;
       el.wallpaperVideo.loop = true;
-      updateWallpaperMuteUi();
+      el.wallpaperVideo.muted = true; // Pure silent ambient wallpaper!
       el.wallpaperVideo.classList.remove('hidden');
-      el.btnWallpaperMute.classList.remove('hidden');
       el.wallpaperVideo.onerror = () => {
         if (state.wallpaperMediaId === String(item.id)) {
           enterWallpaperMode(state.wallpaperId);
@@ -2219,7 +1983,6 @@
     syncStageVisibility();
     renderWallpaperGrid();
     renderCustomWallpaperList();
-
     if (options.autoCache && !cached && item.url && !item.url.startsWith('blob:') && (!item.size || item.size <= 62 * 1024 * 1024)) {
       cacheWallpaperOffline(item, true);
     }
@@ -2232,36 +1995,23 @@
       const resp = await fetch(item.url);
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const blob = await resp.blob();
-      if (blob.size > 120 * 1024 * 1024) {
-        if (!silent) showToast('文件超过 120MB，跳过浏览器离线缓存');
-        return;
-      }
+      if (blob.size > 120 * 1024 * 1024) { if (!silent) showToast('文件超过 120MB，跳过离线缓存'); return; }
       const ok = await OfflineWallpaperDB.put({
-        id: String(item.id),
-        title: item.title || '动态壁纸',
-        mimeType: blob.type || item.mimeType || 'video/mp4',
-        size: blob.size,
-        blob,
-        savedAt: Date.now(),
+        id: String(item.id), title: item.title || '动态壁纸',
+        mimeType: blob.type || item.mimeType || 'video/mp4', size: blob.size, blob, savedAt: Date.now(),
       });
       if (ok) {
         await refreshOfflineWallpapers();
         renderCustomWallpaperList();
-        if (!silent) showToast(`已离线缓存「${item.title}」，断开手机也能循环显示`);
+        if (!silent) showToast(`已离线缓存「${item.title}」，断开手机也可继续显示`);
       }
-    } catch (_) {
-      if (!silent) showToast('离线缓存失败，请确认与手机连接正常');
-    }
+    } catch (_) { if (!silent) showToast('离线缓存失败，请确认与手机连接正常'); }
   }
 
   async function refreshOfflineWallpapers() {
     const records = await OfflineWallpaperDB.getAll();
     state.offlineWallpapers = records.map((r) => ({
-      id: String(r.id),
-      title: r.title || '离线壁纸',
-      mimeType: r.mimeType || 'video/mp4',
-      size: r.size || 0,
-      cachedOffline: true,
+      id: String(r.id), title: r.title || '离线壁纸', mimeType: r.mimeType || 'video/mp4', size: r.size || 0, cachedOffline: true,
     }));
   }
 
@@ -2272,12 +2022,10 @@
       if (resp.ok) {
         const list = await resp.json();
         state.phoneWallpapers = (Array.isArray(list) ? list : []).map((w) => ({
-          id: String(w.id),
-          title: w.title || '手机动态壁纸',
+          id: String(w.id), title: w.title || '手机动态壁纸',
           url: apiUrl(w.streamUrl || `/api/media/stream/${encodeURIComponent(w.id)}`),
           thumbUrl: apiUrl(w.thumbUrl || `/api/media/thumb/${encodeURIComponent(w.id)}`),
-          mimeType: w.mimeType || 'video/mp4',
-          size: w.size || 0,
+          mimeType: w.mimeType || 'video/mp4', size: w.size || 0,
         }));
       }
     } catch (_) {}
@@ -2300,7 +2048,6 @@
       el.customWallpaperList.innerHTML = '<div class="empty-hint compact-hint">暂无自定义壁纸，可点上方「+ 本地视频/动图」或「手机视频壁纸」。</div>';
       return;
     }
-
     el.customWallpaperList.innerHTML = list.map((item) => {
       const active = state.wallpaperMediaId === item.id;
       const isImg = /^image\//i.test(item.mimeType || '');
@@ -2313,10 +2060,10 @@
           : `<div class="media-thumb">${isImg ? '🖼' : '🎞'}</div>`}
         <div class="media-meta">
           <div class="media-title">${escapeHtml(item.title)}${offlineBadge}</div>
-          <div class="media-sub">${escapeHtml([isImg ? '图片/动图' : '视频壁纸', sizeTxt].filter(Boolean).join(' · '))}</div>
+          <div class="media-sub">${escapeHtml([isImg ? '图片/动图' : '动态视频壁纸', sizeTxt].filter(Boolean).join(' · '))}</div>
         </div>
         ${!item.cachedOffline && item.url
-          ? `<button class="media-action-btn cache-wp-btn" data-wpid="${escapeHtml(item.id)}" title="缓存离线使用">缓存</button>`
+          ? `<button class="media-action-btn cache-wp-btn" data-wpid="${escapeHtml(item.id)}">缓存</button>`
           : `<button class="media-del-btn del-wp-btn" data-wpid="${escapeHtml(item.id)}" title="移除缓存">✕</button>`}
       </div>`;
     }).join('');
@@ -2328,7 +2075,6 @@
         if (found) applyMediaWallpaper(found, { autoCache: true });
       });
     });
-
     el.customWallpaperList.querySelectorAll('.cache-wp-btn').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2336,7 +2082,6 @@
         if (found) cacheWallpaperOffline(found, false);
       });
     });
-
     el.customWallpaperList.querySelectorAll('.del-wp-btn').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -2364,22 +2109,14 @@
         </div>
         <button class="media-action-btn pick-phone-wp-btn" data-pidx="${idx}">设为壁纸</button>
       </div>`).join('');
-
     el.phoneVideoWpList.querySelectorAll('.pick-phone-wp-btn, .media-item').forEach((node) => {
       node.addEventListener('click', (e) => {
         e.stopPropagation();
         const target = state.phoneMedia[parseInt(node.dataset.pidx, 10)];
         if (!target) return;
-        applyMediaWallpaper({
-          id: target.id,
-          title: target.title,
-          url: target.url,
-          thumbUrl: target.thumbUrl || '',
-          mimeType: 'video/mp4',
-          size: target.size || 0,
-        }, { autoCache: true });
+        applyMediaWallpaper({ id: target.id, title: target.title, url: target.url, thumbUrl: target.thumbUrl || '', mimeType: 'video/mp4', size: target.size || 0 }, { autoCache: true });
         el.phoneVideoWpPicker.classList.add('hidden');
-        showToast(`已将「${target.title}」设为动态壁纸`);
+        showToast(`已将「${target.title}」设为静音循环壁纸`);
       });
     });
   }
@@ -2391,16 +2128,12 @@
     if (!force && now - state.dlnaLastSyncAt < 950) return;
     state.dlnaLastSyncAt = now;
     const v = el.mediaVideo;
-    const transportState = overrideState || (v.paused ? 'PAUSED_PLAYBACK' : 'PLAYING');
-    const pos = Number.isFinite(v.currentTime) ? Math.max(0, Math.floor(v.currentTime)) : 0;
-    const dur = Number.isFinite(v.duration) && v.duration !== Infinity ? Math.max(0, Math.floor(v.duration)) : 0;
-    const vol = Math.round((Number.isFinite(v.volume) ? v.volume : 0.85) * 100);
     sendWsCommand({
       type: 'dlna_state',
-      state: transportState,
-      positionSec: pos,
-      durationSec: dur,
-      volume: vol,
+      state: overrideState || (v.paused ? 'PAUSED_PLAYBACK' : 'PLAYING'),
+      positionSec: Number.isFinite(v.currentTime) ? Math.max(0, Math.floor(v.currentTime)) : 0,
+      durationSec: Number.isFinite(v.duration) && v.duration !== Infinity ? Math.max(0, Math.floor(v.duration)) : 0,
+      volume: Math.round((Number.isFinite(v.volume) ? v.volume : 0.85) * 100),
       muted: !!v.muted,
     });
   }
@@ -2411,9 +2144,7 @@
     if (p && typeof p.catch === 'function') {
       p.catch((err) => {
         if (err && err.name === 'NotAllowedError' && !v.muted) {
-          v.muted = true;
-          state.dlnaAutoMuted = true;
-          el.btnMute.textContent = '🔇';
+          v.muted = true; state.dlnaAutoMuted = true; el.btnMute.textContent = '🔇';
           v.play().catch(() => {});
           showToast(isDlna ? '视频直推已起播（点击画面恢复声音）' : '视频已静音起播（点击画面恢复声音）', 3400);
         }
@@ -2424,12 +2155,8 @@
   function handleDlnaCommand(msg) {
     const v = el.mediaVideo;
     switch (msg.action) {
-      case 'play':
-        if (state.playerMode === 'video') { safeStartVideoPlay(true); syncDlnaStateToPhone('PLAYING', true); }
-        break;
-      case 'pause':
-        if (state.playerMode === 'video') { v.pause(); syncDlnaStateToPhone('PAUSED_PLAYBACK', true); }
-        break;
+      case 'play': if (state.playerMode === 'video') { safeStartVideoPlay(true); syncDlnaStateToPhone('PLAYING', true); } break;
+      case 'pause': if (state.playerMode === 'video') { v.pause(); syncDlnaStateToPhone('PAUSED_PLAYBACK', true); } break;
       case 'stop':
         if (state.dlnaKeepOnStop && state.playerMode === 'video' && !v.ended) {
           showToast('手机端已退出直推 · 车机继续独立播放');
@@ -2438,31 +2165,25 @@
           return;
         }
         state.dlnaActive = false;
-        stopVideoPlayback(true);
+        stopVideoPlayback();
         syncDlnaStateToPhone('STOPPED', true);
         showToast('手机端已停止视频直推');
         break;
       case 'seek':
         if (state.playerMode === 'video' && typeof msg.positionSec === 'number') {
-          v.currentTime = Math.max(0, msg.positionSec);
-          syncDlnaStateToPhone(null, true);
+          v.currentTime = Math.max(0, msg.positionSec); syncDlnaStateToPhone(null, true);
         }
         break;
       case 'volume':
         if (typeof msg.volume === 'number') {
           const val = clamp(msg.volume / 100, 0, 1);
-          v.volume = val;
-          v.muted = val === 0;
-          el.volumeSlider.value = String(val);
+          v.volume = val; v.muted = val === 0; el.volumeSlider.value = String(val);
           el.btnMute.textContent = v.muted ? '🔇' : '🔊';
-          localStorage.setItem(STORAGE_KEYS.volume, String(val));
-          syncDlnaStateToPhone(null, true);
+          localStorage.setItem(STORAGE_KEYS.volume, String(val)); syncDlnaStateToPhone(null, true);
         }
         break;
       case 'mute':
-        v.muted = !!msg.muted;
-        el.btnMute.textContent = v.muted ? '🔇' : '🔊';
-        syncDlnaStateToPhone(null, true);
+        v.muted = !!msg.muted; el.btnMute.textContent = v.muted ? '🔇' : '🔊'; syncDlnaStateToPhone(null, true);
         break;
     }
   }
@@ -2488,17 +2209,8 @@
       return true;
     }
     if (state.dlnaPlaybackSource === 'direct' && track.relayUrl && !state.dlnaRelayTried && state.mirrorConnected) {
-      state.dlnaRelayTried = true;
-      state.dlnaPlaybackSource = 'relay';
-      state.dlnaHlsFallbackTried = false;
-      playTrack({
-        ...track,
-        url: track.relayUrl,
-        sourceLabel: '视频直推 · 手机中转',
-        isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl || ''),
-        preferNativeHls: false,
-        resumeAt: savedPos,
-      });
+      state.dlnaRelayTried = true; state.dlnaPlaybackSource = 'relay'; state.dlnaHlsFallbackTried = false;
+      playTrack({ ...track, url: track.relayUrl, sourceLabel: '视频直推 · 手机中转', isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl || ''), preferNativeHls: false, resumeAt: savedPos });
       return true;
     }
     if (state.dlnaPlaybackSource === 'relay' && !track.isHls && !state.dlnaHlsFallbackTried && window.Hls && window.Hls.isSupported() && state.mirrorConnected) {
@@ -2507,17 +2219,9 @@
       return true;
     }
     if (state.dlnaPlaybackSource === 'relay' && track.directUrl && !state.dlnaDirectMidRetryTried && savedPos > 1) {
-      state.dlnaDirectMidRetryTried = true;
-      state.dlnaPlaybackSource = 'direct';
+      state.dlnaDirectMidRetryTried = true; state.dlnaPlaybackSource = 'direct';
       showToast('手机已断联，正在切换独立直连继续播放…');
-      playTrack({
-        ...track,
-        url: track.directUrl,
-        sourceLabel: '视频直推 · 独立直连',
-        isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl),
-        preferNativeHls: canNativeHls && /\.m3u8(\?.*)?$/i.test(track.directUrl),
-        resumeAt: savedPos,
-      });
+      playTrack({ ...track, url: track.directUrl, sourceLabel: '视频直推 · 独立直连', isHls: /\.m3u8(\?.*)?$/i.test(track.directUrl), preferNativeHls: canNativeHls && /\.m3u8(\?.*)?$/i.test(track.directUrl), resumeAt: savedPos });
       return true;
     }
     return false;
@@ -2526,16 +2230,13 @@
   function playTrack(track, listType = null, index = -1) {
     if (!track || !track.url) return;
     closeWallpaperRightPanel();
-
     state.playerMode = 'video';
     state.dlnaActive = !!track.isDlna;
     state.currentTrack = track;
     if (listType) state.currentListType = listType;
     if (index >= 0) state.currentIndex = index;
 
-    if (state.layoutMode === 'wallpaper-only') {
-      setLayoutMode('video-only');
-    }
+    if (state.layoutMode === 'wallpaper-only') setLayoutMode('video-only');
 
     syncStageVisibility();
     el.playerErrorOverlay.classList.add('hidden');
@@ -2550,13 +2251,7 @@
     const resumeAt = typeof track.resumeAt === 'number' && track.resumeAt > 1 ? track.resumeAt : 0;
 
     if (useHlsJs) {
-      const hls = new window.Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        maxBufferLength: 60,
-        maxMaxBufferLength: 120,
-        backBufferLength: 30,
-      });
+      const hls = new window.Hls({ enableWorker: true, lowLatencyMode: false, maxBufferLength: 60, maxMaxBufferLength: 120, backBufferLength: 30 });
       state.hls = hls;
       hls.loadSource(url);
       hls.attachMedia(el.mediaVideo);
@@ -2575,10 +2270,7 @@
       el.mediaVideo.src = url;
       el.mediaVideo.load();
       if (resumeAt > 0) {
-        const onMeta = () => {
-          el.mediaVideo.removeEventListener('loadedmetadata', onMeta);
-          try { el.mediaVideo.currentTime = resumeAt; } catch (_) {}
-        };
+        const onMeta = () => { el.mediaVideo.removeEventListener('loadedmetadata', onMeta); try { el.mediaVideo.currentTime = resumeAt; } catch (_) {} };
         el.mediaVideo.addEventListener('loadedmetadata', onMeta);
       }
       safeStartVideoPlay(!!track.isDlna);
@@ -2587,7 +2279,6 @@
     el.mediaVideo.playbackRate = state.speeds[state.speedIdx];
     wakeVideoHud(true);
     highlightPlayingItems();
-    updateHomeMediaCardUi();
   }
 
   function showPlayerError(title, msg) {
@@ -2604,11 +2295,7 @@
 
   function playStep(delta) {
     const list = getActiveList();
-    if (!list.length) {
-      openPlaylistDrawer('phone');
-      showToast('请先选择要播放的视频或直播流');
-      return;
-    }
+    if (!list.length) { openPlaylistDrawer('phone'); showToast('请先选择要播放的视频或直播流'); return; }
     const nextIdx = (state.currentIndex + delta + list.length) % list.length;
     playTrack(list[nextIdx], state.currentListType, nextIdx);
   }
@@ -2616,31 +2303,14 @@
   function setupVideoEvents() {
     const v = el.mediaVideo;
     const savedVol = parseFloat(localStorage.getItem(STORAGE_KEYS.volume));
-    if (Number.isFinite(savedVol)) {
-      v.volume = clamp(savedVol, 0, 1);
-      el.volumeSlider.value = String(v.volume);
-    }
+    if (Number.isFinite(savedVol)) { v.volume = clamp(savedVol, 0, 1); el.volumeSlider.value = String(v.volume); }
 
     v.addEventListener('playing', () => {
-      el.playerLoader.classList.add('hidden');
-      el.playerErrorOverlay.classList.add('hidden');
-      el.btnPlayPause.textContent = '❚❚';
-      updateHomeMediaCardUi();
-      wakeVideoHud(true);
-      syncDlnaStateToPhone('PLAYING', true);
+      el.playerLoader.classList.add('hidden'); el.playerErrorOverlay.classList.add('hidden');
+      el.btnPlayPause.textContent = '❚❚'; wakeVideoHud(true); syncDlnaStateToPhone('PLAYING', true);
     });
-
-    v.addEventListener('waiting', () => {
-      if (state.playerMode === 'video') el.playerLoader.classList.remove('hidden');
-    });
-
-    v.addEventListener('pause', () => {
-      el.btnPlayPause.textContent = '▶';
-      updateHomeMediaCardUi();
-      wakeVideoHud(false);
-      syncDlnaStateToPhone('PAUSED_PLAYBACK', true);
-    });
-
+    v.addEventListener('waiting', () => { if (state.playerMode === 'video') el.playerLoader.classList.remove('hidden'); });
+    v.addEventListener('pause', () => { el.btnPlayPause.textContent = '▶'; wakeVideoHud(false); syncDlnaStateToPhone('PAUSED_PLAYBACK', true); });
     v.addEventListener('loadedmetadata', () => {
       const isLive = !Number.isFinite(v.duration) || v.duration === Infinity;
       el.liveBadge.classList.toggle('hidden', !isLive);
@@ -2648,32 +2318,20 @@
       if (!isLive) el.timeTotal.textContent = formatTime(v.duration);
       syncDlnaStateToPhone(null, true);
     });
-
     v.addEventListener('timeupdate', () => {
       if (state.isSeeking) return;
-      if (state.currentTrack && state.currentTrack.isDlna && Number.isFinite(v.currentTime) && v.currentTime > 0) {
-        state.dlnaSavedTime = v.currentTime;
-      }
+      if (state.currentTrack && state.currentTrack.isDlna && Number.isFinite(v.currentTime) && v.currentTime > 0) state.dlnaSavedTime = v.currentTime;
       el.timeCurrent.textContent = formatTime(v.currentTime);
-      if (Number.isFinite(v.duration) && v.duration > 0) {
-        el.seekSlider.value = String(Math.round((v.currentTime / v.duration) * 1000));
-      }
+      if (Number.isFinite(v.duration) && v.duration > 0) el.seekSlider.value = String(Math.round((v.currentTime / v.duration) * 1000));
       syncDlnaStateToPhone(null, false);
     });
-
     v.addEventListener('seeked', () => syncDlnaStateToPhone(null, true));
     v.addEventListener('volumechange', () => syncDlnaStateToPhone(null, true));
-
     v.addEventListener('ended', () => {
       if (state.dlnaActive) { syncDlnaStateToPhone('STOPPED', true); return; }
-      if (state.loopMode === 'single') {
-        v.currentTime = 0;
-        v.play().catch(() => {});
-      } else {
-        playStep(1);
-      }
+      if (state.loopMode === 'single') { v.currentTime = 0; v.play().catch(() => {}); }
+      else playStep(1);
     });
-
     v.addEventListener('error', () => {
       if (state.playerMode !== 'video') return;
       if (state.currentTrack && state.currentTrack.isDlna && tryDlnaFallbackOrRecover(state.currentTrack)) return;
@@ -2681,24 +2339,16 @@
       showPlayerError('无法播放当前视频', '请确认视频编码（推荐 H.264/AAC MP4 或 M3U8）及网络连接正常。');
     });
 
-    // Stage viewport click handler:
-    // - On Wallpaper -> Toggle Right-Side Wallpaper Control Panel!
-    // - On Active Video -> Unmute if auto-muted, else toggle Video HUD!
     el.playerViewport.addEventListener('click', (e) => {
       if (e.target.closest('.video-empty-card') || e.target.closest('.error-card')) return;
-
       if (isShowingWallpaper()) {
         toggleWallpaperRightPanel();
         return;
       }
-
       if (state.playerMode === 'video') {
         if (state.dlnaAutoMuted && v.muted) {
-          v.muted = false;
-          state.dlnaAutoMuted = false;
-          el.btnMute.textContent = '🔊';
-          showToast('已恢复声音');
-          syncDlnaStateToPhone(null, true);
+          v.muted = false; state.dlnaAutoMuted = false; el.btnMute.textContent = '🔊';
+          showToast('已恢复声音'); syncDlnaStateToPhone(null, true);
         }
         toggleVideoHud();
       }
@@ -2706,24 +2356,16 @@
 
     el.seekSlider.addEventListener('input', () => {
       state.isSeeking = true;
-      if (Number.isFinite(v.duration) && v.duration > 0) {
-        el.timeCurrent.textContent = formatTime((Number(el.seekSlider.value) / 1000) * v.duration);
-      }
+      if (Number.isFinite(v.duration) && v.duration > 0) el.timeCurrent.textContent = formatTime((Number(el.seekSlider.value) / 1000) * v.duration);
       wakeVideoHud(false);
     });
-
     el.seekSlider.addEventListener('change', () => {
-      if (Number.isFinite(v.duration) && v.duration > 0) {
-        v.currentTime = (Number(el.seekSlider.value) / 1000) * v.duration;
-      }
-      state.isSeeking = false;
-      wakeVideoHud(true);
+      if (Number.isFinite(v.duration) && v.duration > 0) v.currentTime = (Number(el.seekSlider.value) / 1000) * v.duration;
+      state.isSeeking = false; wakeVideoHud(true);
     });
-
     el.volumeSlider.addEventListener('input', () => {
       const val = parseFloat(el.volumeSlider.value);
-      v.volume = val;
-      v.muted = val === 0;
+      v.volume = val; v.muted = val === 0;
       localStorage.setItem(STORAGE_KEYS.volume, String(val));
       el.btnMute.textContent = v.muted ? '🔇' : '🔊';
       wakeVideoHud(true);
@@ -2737,13 +2379,10 @@
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const list = await resp.json();
       state.phoneMedia = (Array.isArray(list) ? list : []).map((m) => ({
-        id: String(m.id),
-        title: m.title || '手机视频',
+        id: String(m.id), title: m.title || '手机视频',
         url: apiUrl(m.streamUrl || `/api/media/stream/${encodeURIComponent(m.id)}`),
         thumbUrl: apiUrl(m.thumbUrl || `/api/media/thumb/${encodeURIComponent(m.id)}`),
-        duration: m.duration || 0,
-        size: m.size || 0,
-        sourceLabel: '手机视频',
+        duration: m.duration || 0, size: m.size || 0, sourceLabel: '手机视频',
       }));
     } catch (_) { state.phoneMedia = []; }
     renderPhoneMediaList();
@@ -2755,17 +2394,10 @@
       ...state.localMedia.map((m, i) => ({ ...m, _type: 'local', _idx: i })),
       ...state.phoneMedia.map((m, i) => ({ ...m, _type: 'phone', _idx: i })),
     ];
-
     if (!combined.length) {
-      el.phoneMediaList.innerHTML = `
-        <div class="empty-hint">
-          暂未读取到手机本地视频。<br/>
-          请在手机 App 中点击「授权相册」或「选视频」，<br/>
-          也可点击上方「+ 车机本地选片」直接播放。
-        </div>`;
+      el.phoneMediaList.innerHTML = '<div class="empty-hint">暂未读取到手机视频。<br/>请在手机 App 点「扫描相册视频」或「选视频共享」，也可点上方「+ 本地选片」。</div>';
       return;
     }
-
     el.phoneMediaList.innerHTML = combined.map((item) => {
       const isPlaying = state.currentTrack && state.currentTrack.id === item.id;
       const meta = [];
@@ -2774,22 +2406,18 @@
       meta.push(item._type === 'local' ? '车机本地' : '手机共享');
       return `
       <div class="media-item ${isPlaying ? 'playing' : ''}" data-list="${item._type}" data-idx="${item._idx}">
-        ${item.thumbUrl
-          ? `<img class="media-thumb" src="${escapeHtml(item.thumbUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />`
-          : '<div class="media-thumb">▶</div>'}
+        ${item.thumbUrl ? `<img class="media-thumb" src="${escapeHtml(item.thumbUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />` : '<div class="media-thumb">▶</div>'}
         <div class="media-meta">
           <div class="media-title">${escapeHtml(item.title)}</div>
           <div class="media-sub">${escapeHtml(meta.join(' · '))}</div>
         </div>
       </div>`;
     }).join('');
-
     el.phoneMediaList.querySelectorAll('.media-item').forEach((node) => {
       node.addEventListener('click', () => {
         const listType = node.dataset.list;
         const idx = parseInt(node.dataset.idx, 10);
-        const target = listType === 'local' ? state.localMedia[idx] : state.phoneMedia[idx];
-        playTrack(target, listType, idx);
+        playTrack(listType === 'local' ? state.localMedia[idx] : state.phoneMedia[idx], listType, idx);
         closePlaylistDrawer(true);
       });
     });
@@ -2797,36 +2425,23 @@
 
   async function loadStreamsFromServer() {
     let loaded = null;
-    try {
-      const resp = await fetch(apiUrl('/api/playlist'));
-      if (resp.ok) loaded = await resp.json();
-    } catch (_) {}
-
+    try { const resp = await fetch(apiUrl('/api/playlist')); if (resp.ok) loaded = await resp.json(); } catch (_) {}
     if (Array.isArray(loaded)) {
       state.streams = loaded.map((item) => ({
-        id: String(item.id || Date.now() + Math.random()),
-        title: item.title || '自定义流媒体',
-        url: item.url,
-        isLive: !!item.isLive || /\.m3u8/i.test(item.url || ''),
+        id: String(item.id || Date.now() + Math.random()), title: item.title || '自定义流媒体',
+        url: item.url, isLive: !!item.isLive || /\.m3u8/i.test(item.url || ''),
         sourceLabel: /\.m3u8/i.test(item.url || '') ? 'M3U8 直播' : '网络视频',
       }));
       localStorage.setItem(STORAGE_KEYS.streams, JSON.stringify(state.streams));
     } else {
-      try { state.streams = JSON.parse(localStorage.getItem(STORAGE_KEYS.streams) || '[]'); }
-      catch (_) { state.streams = []; }
+      try { state.streams = JSON.parse(localStorage.getItem(STORAGE_KEYS.streams) || '[]'); } catch (_) { state.streams = []; }
     }
     renderStreamList();
   }
 
   async function saveStreamsToServer() {
     localStorage.setItem(STORAGE_KEYS.streams, JSON.stringify(state.streams));
-    try {
-      await fetch(apiUrl('/api/playlist'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(state.streams),
-      });
-    } catch (_) {}
+    try { await fetch(apiUrl('/api/playlist'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state.streams) }); } catch (_) {}
   }
 
   function renderStreamList() {
@@ -2834,7 +2449,6 @@
       el.streamList.innerHTML = '<div class="empty-hint">暂无直播源或视频链接，可在上方添加 MP4 / M3U8 地址。</div>';
       return;
     }
-
     el.streamList.innerHTML = state.streams.map((item, idx) => {
       const isPlaying = state.currentTrack && state.currentTrack.id === item.id;
       return `
@@ -2847,7 +2461,6 @@
         <button class="media-del-btn" data-del="${idx}" title="删除">✕</button>
       </div>`;
     }).join('');
-
     el.streamList.querySelectorAll('.media-item').forEach((node) => {
       node.addEventListener('click', (e) => {
         if (e.target.closest('.media-del-btn')) return;
@@ -2856,7 +2469,6 @@
         closePlaylistDrawer(true);
       });
     });
-
     el.streamList.querySelectorAll('.media-del-btn').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -2873,51 +2485,26 @@
     const items = [];
     let pendingTitle = '';
     for (const line of lines) {
-      if (line.startsWith('#EXTINF')) {
-        const comma = line.lastIndexOf(',');
-        pendingTitle = comma >= 0 ? line.slice(comma + 1).trim() : '';
-      } else if (line.startsWith('#')) continue;
+      if (line.startsWith('#EXTINF')) { const c = line.lastIndexOf(','); pendingTitle = c >= 0 ? line.slice(c + 1).trim() : ''; }
+      else if (line.startsWith('#')) continue;
       else if (/^https?:\/\//i.test(line)) {
-        items.push({
-          id: `m3u_${Date.now()}_${items.length}`,
-          title: pendingTitle || `直播频道 ${items.length + 1}`,
-          url: line,
-          isLive: /\.m3u8/i.test(line),
-          sourceLabel: /\.m3u8/i.test(line) ? 'M3U8 直播' : '网络视频',
-        });
+        items.push({ id: `m3u_${Date.now()}_${items.length}`, title: pendingTitle || `直播频道 ${items.length + 1}`, url: line, isLive: /\.m3u8/i.test(line), sourceLabel: /\.m3u8/i.test(line) ? 'M3U8 直播' : '网络视频' });
         pendingTitle = '';
       } else if (line.includes(',http')) {
         const idx = line.indexOf(',http');
         const url = line.slice(idx + 1).trim();
-        items.push({
-          id: `txt_${Date.now()}_${items.length}`,
-          title: line.slice(0, idx).trim() || `频道 ${items.length + 1}`,
-          url,
-          isLive: /\.m3u8/i.test(url),
-          sourceLabel: /\.m3u8/i.test(url) ? 'M3U8 直播' : '网络视频',
-        });
+        items.push({ id: `txt_${Date.now()}_${items.length}`, title: line.slice(0, idx).trim() || `频道 ${items.length + 1}`, url, isLive: /\.m3u8/i.test(url), sourceLabel: /\.m3u8/i.test(url) ? 'M3U8 直播' : '网络视频' });
       }
     }
     return items;
   }
 
-  function highlightPlayingItems() {
-    renderPhoneMediaList();
-    renderStreamList();
-  }
+  function highlightPlayingItems() { renderPhoneMediaList(); renderStreamList(); }
 
   function handleLocalFilesSelected(files) {
     if (!files.length) return;
     const startIdx = state.localMedia.length;
-    files.forEach((f, idx) => {
-      state.localMedia.push({
-        id: `local_${Date.now()}_${idx}`,
-        title: f.name,
-        url: URL.createObjectURL(f),
-        size: f.size,
-        sourceLabel: '车机本地',
-      });
-    });
+    files.forEach((f, idx) => state.localMedia.push({ id: `local_${Date.now()}_${idx}`, title: f.name, url: URL.createObjectURL(f), size: f.size, sourceLabel: '车机本地' }));
     renderPhoneMediaList();
     playTrack(state.localMedia[startIdx], 'local', startIdx);
     closePlaylistDrawer(true);
@@ -2942,7 +2529,6 @@
         <div class="wp-card-name">${w.name}</div>
         <div class="wp-card-desc">${w.desc}</div>
       </div>`).join('');
-
     el.wallpaperGrid.querySelectorAll('.wp-card').forEach((card) => {
       card.addEventListener('click', () => enterWallpaperMode(card.dataset.wp));
     });
@@ -2961,132 +2547,89 @@
     const w = Math.max(1, Math.round(rect.width * dpr));
     const h = Math.max(1, Math.round(rect.height * dpr));
     if (el.wallpaperCanvas.width !== w || el.wallpaperCanvas.height !== h) {
-      el.wallpaperCanvas.width = w;
-      el.wallpaperCanvas.height = h;
+      el.wallpaperCanvas.width = w; el.wallpaperCanvas.height = h;
     }
   }
 
   function drawWallpaperLoop(ts) {
     requestAnimationFrame(drawWallpaperLoop);
     if (!isShowingWallpaper() || state.wallpaperMediaId || state.layoutMode === 'mirror-only') return;
-
-    const w = el.wallpaperCanvas.width;
-    const h = el.wallpaperCanvas.height;
+    const w = el.wallpaperCanvas.width, h = el.wallpaperCanvas.height;
     if (w < 4 || h < 4) return;
-    const t = ts * 0.00055;
-    const isLight = state.theme === 'light';
+    const t = ts * 0.00055, isLight = state.theme === 'light';
 
     if (state.wallpaperId === 'aurora') {
       const bg = wpCtx.createLinearGradient(0, 0, w, h);
       if (isLight) { bg.addColorStop(0, '#ffffff'); bg.addColorStop(0.55, '#f1f6fc'); bg.addColorStop(1, '#dde8f6'); }
       else { bg.addColorStop(0, '#03060b'); bg.addColorStop(0.55, '#09121e'); bg.addColorStop(1, '#0c0f1c'); }
-      wpCtx.fillStyle = bg;
-      wpCtx.fillRect(0, 0, w, h);
+      wpCtx.fillStyle = bg; wpCtx.fillRect(0, 0, w, h);
       const blobs = isLight
-        ? [
-            { cx: 0.3 + Math.sin(t * 0.9) * 0.18, cy: 0.34 + Math.cos(t * 0.7) * 0.14, r: 0.54, color: 'rgba(35,116,225,0.14)' },
-            { cx: 0.72 + Math.cos(t * 0.6) * 0.16, cy: 0.42 + Math.sin(t * 0.8) * 0.16, r: 0.5, color: 'rgba(124,58,237,0.10)' },
-            { cx: 0.5 + Math.sin(t * 0.5) * 0.2, cy: 0.78 + Math.cos(t * 0.65) * 0.1, r: 0.46, color: 'rgba(20,184,166,0.12)' },
-          ]
-        : [
-            { cx: 0.3 + Math.sin(t * 0.9) * 0.18, cy: 0.35 + Math.cos(t * 0.7) * 0.14, r: 0.52, color: 'rgba(62,207,190,0.23)' },
-            { cx: 0.72 + Math.cos(t * 0.6) * 0.16, cy: 0.42 + Math.sin(t * 0.8) * 0.16, r: 0.5, color: 'rgba(162,118,255,0.20)' },
-            { cx: 0.5 + Math.sin(t * 0.5) * 0.2, cy: 0.78 + Math.cos(t * 0.65) * 0.1, r: 0.44, color: 'rgba(35,138,225,0.18)' },
-          ];
+        ? [{ cx: 0.3 + Math.sin(t * 0.9) * 0.18, cy: 0.34 + Math.cos(t * 0.7) * 0.14, r: 0.54, color: 'rgba(35,116,225,0.14)' }, { cx: 0.72 + Math.cos(t * 0.6) * 0.16, cy: 0.42 + Math.sin(t * 0.8) * 0.16, r: 0.5, color: 'rgba(124,58,237,0.10)' }, { cx: 0.5 + Math.sin(t * 0.5) * 0.2, cy: 0.78 + Math.cos(t * 0.65) * 0.1, r: 0.46, color: 'rgba(20,184,166,0.12)' }]
+        : [{ cx: 0.3 + Math.sin(t * 0.9) * 0.18, cy: 0.35 + Math.cos(t * 0.7) * 0.14, r: 0.52, color: 'rgba(62,207,190,0.23)' }, { cx: 0.72 + Math.cos(t * 0.6) * 0.16, cy: 0.42 + Math.sin(t * 0.8) * 0.16, r: 0.5, color: 'rgba(162,118,255,0.20)' }, { cx: 0.5 + Math.sin(t * 0.5) * 0.2, cy: 0.78 + Math.cos(t * 0.65) * 0.1, r: 0.44, color: 'rgba(35,138,225,0.18)' }];
       for (const b of blobs) {
         const g = wpCtx.createRadialGradient(b.cx * w, b.cy * h, 0, b.cx * w, b.cy * h, b.r * Math.max(w, h));
-        g.addColorStop(0, b.color);
-        g.addColorStop(1, 'transparent');
-        wpCtx.fillStyle = g;
-        wpCtx.fillRect(0, 0, w, h);
+        g.addColorStop(0, b.color); g.addColorStop(1, 'transparent');
+        wpCtx.fillStyle = g; wpCtx.fillRect(0, 0, w, h);
       }
     } else if (state.wallpaperId === 'hyperdrive') {
-      if (isLight) {
-        const bg = wpCtx.createLinearGradient(0, 0, w, h);
-        bg.addColorStop(0, '#ffffff'); bg.addColorStop(0.6, '#eff4fb'); bg.addColorStop(1, '#dce6f4');
-        wpCtx.fillStyle = bg;
-      } else {
-        wpCtx.fillStyle = 'rgba(4,7,14,0.38)';
-      }
+      if (isLight) { const bg = wpCtx.createLinearGradient(0, 0, w, h); bg.addColorStop(0, '#ffffff'); bg.addColorStop(0.6, '#eff4fb'); bg.addColorStop(1, '#dce6f4'); wpCtx.fillStyle = bg; }
+      else wpCtx.fillStyle = 'rgba(4,7,14,0.38)';
       wpCtx.fillRect(0, 0, w, h);
       const cx = w / 2, cy = h / 2;
       for (const s of stars) {
         s.z -= 0.0065;
         if (s.z <= 0.02) { s.x = (Math.random() - 0.5) * 2; s.y = (Math.random() - 0.5) * 2; s.z = 1; }
-        const px = cx + (s.x / s.z) * (w * 0.45);
-        const py = cy + (s.y / s.z) * (h * 0.45);
         wpCtx.fillStyle = isLight ? `rgba(35,116,225,${(1 - s.z) * 0.38})` : `rgba(180,240,255,${(1 - s.z) * 0.9})`;
-        wpCtx.beginPath();
-        wpCtx.arc(px, py, (1 - s.z) * 3.4, 0, Math.PI * 2);
-        wpCtx.fill();
+        wpCtx.beginPath(); wpCtx.arc(cx + (s.x / s.z) * (w * 0.45), cy + (s.y / s.z) * (h * 0.45), (1 - s.z) * 3.4, 0, Math.PI * 2); wpCtx.fill();
       }
     } else if (state.wallpaperId === 'cyberwave') {
       const bg = wpCtx.createLinearGradient(0, 0, 0, h);
       if (isLight) { bg.addColorStop(0, '#ffffff'); bg.addColorStop(1, '#e1eaf6'); }
       else { bg.addColorStop(0, '#05070e'); bg.addColorStop(1, '#091620'); }
-      wpCtx.fillStyle = bg;
-      wpCtx.fillRect(0, 0, w, h);
+      wpCtx.fillStyle = bg; wpCtx.fillRect(0, 0, w, h);
       for (let layer = 0; layer < 4; layer++) {
-        wpCtx.beginPath();
-        const baseY = h * (0.48 + layer * 0.11);
-        wpCtx.moveTo(0, h);
+        wpCtx.beginPath(); const baseY = h * (0.48 + layer * 0.11); wpCtx.moveTo(0, h);
         for (let x = 0; x <= w; x += Math.max(12, Math.floor(w / 60))) {
           const nx = x / w;
-          const y = baseY + Math.sin(nx * 6 + t * (1.4 + layer * 0.35) + layer) * (24 + layer * 10) + Math.cos(nx * 11 - t * 1.1) * 14;
-          wpCtx.lineTo(x, y);
+          wpCtx.lineTo(x, baseY + Math.sin(nx * 6 + t * (1.4 + layer * 0.35) + layer) * (24 + layer * 10) + Math.cos(nx * 11 - t * 1.1) * 14);
         }
-        wpCtx.lineTo(w, h);
-        wpCtx.closePath();
-        wpCtx.fillStyle = isLight
-          ? (layer % 2 === 0 ? 'rgba(35,116,225,0.08)' : 'rgba(124,58,237,0.07)')
-          : (layer % 2 === 0 ? 'rgba(125,226,209,0.11)' : 'rgba(183,149,255,0.11)');
+        wpCtx.lineTo(w, h); wpCtx.closePath();
+        wpCtx.fillStyle = isLight ? (layer % 2 === 0 ? 'rgba(35,116,225,0.08)' : 'rgba(124,58,237,0.07)') : (layer % 2 === 0 ? 'rgba(125,226,209,0.11)' : 'rgba(183,149,255,0.11)');
         wpCtx.fill();
       }
     } else if (state.wallpaperId === 'liquidglass') {
       const bg = wpCtx.createLinearGradient(0, 0, w, h);
       if (isLight) { bg.addColorStop(0, '#ffffff'); bg.addColorStop(0.5, '#f0f7ff'); bg.addColorStop(1, '#e4eaf8'); }
       else { bg.addColorStop(0, '#04070e'); bg.addColorStop(0.5, '#09111d'); bg.addColorStop(1, '#0d0919'); }
-      wpCtx.fillStyle = bg;
-      wpCtx.fillRect(0, 0, w, h);
-      const pal = isLight
-        ? ['rgba(56,189,248,0.16)', 'rgba(139,92,246,0.12)', 'rgba(45,212,191,0.14)']
-        : ['rgba(125,226,209,0.22)', 'rgba(183,149,255,0.20)', 'rgba(56,189,248,0.18)'];
+      wpCtx.fillStyle = bg; wpCtx.fillRect(0, 0, w, h);
+      const pal = isLight ? ['rgba(56,189,248,0.16)', 'rgba(139,92,246,0.12)', 'rgba(45,212,191,0.14)'] : ['rgba(125,226,209,0.22)', 'rgba(183,149,255,0.20)', 'rgba(56,189,248,0.18)'];
       for (let i = 0; i < 5; i++) {
         const ang = t * (0.45 + i * 0.12) + i * 1.3;
-        const cx = (0.5 + Math.cos(ang) * 0.34) * w;
-        const cy = (0.5 + Math.sin(ang * 1.25) * 0.28) * h;
+        const cx = (0.5 + Math.cos(ang) * 0.34) * w, cy = (0.5 + Math.sin(ang * 1.25) * 0.28) * h;
         const rad = (0.28 + 0.08 * Math.sin(t + i)) * Math.max(w, h);
         const g = wpCtx.createRadialGradient(cx, cy, 0, cx, cy, rad);
-        g.addColorStop(0, pal[i % pal.length]);
-        g.addColorStop(1, 'transparent');
-        wpCtx.fillStyle = g;
-        wpCtx.fillRect(0, 0, w, h);
+        g.addColorStop(0, pal[i % pal.length]); g.addColorStop(1, 'transparent');
+        wpCtx.fillStyle = g; wpCtx.fillRect(0, 0, w, h);
       }
     } else if (state.wallpaperId === 'stardust') {
       const bg = wpCtx.createLinearGradient(0, 0, 0, h);
       if (isLight) { bg.addColorStop(0, '#ffffff'); bg.addColorStop(1, '#e3ecf7'); }
       else { bg.addColorStop(0, '#04070c'); bg.addColorStop(1, '#0c1320'); }
-      wpCtx.fillStyle = bg;
-      wpCtx.fillRect(0, 0, w, h);
+      wpCtx.fillStyle = bg; wpCtx.fillRect(0, 0, w, h);
       for (const p of dust) {
-        p.x = (p.x + p.vx + 1) % 1;
-        p.y = (p.y + p.vy + 1) % 1;
+        p.x = (p.x + p.vx + 1) % 1; p.y = (p.y + p.vy + 1) % 1;
         const pulse = 0.55 + 0.45 * Math.sin(t * 2.2 + p.phase);
         const px = p.x * w, py = p.y * h;
         const g = wpCtx.createRadialGradient(px, py, 0, px, py, p.r * pulse);
         g.addColorStop(0, isLight ? `rgba(35,116,225,${0.14 * pulse})` : `rgba(125,226,209,${0.24 * pulse})`);
         g.addColorStop(1, 'transparent');
-        wpCtx.fillStyle = g;
-        wpCtx.beginPath();
-        wpCtx.arc(px, py, p.r * pulse, 0, Math.PI * 2);
-        wpCtx.fill();
+        wpCtx.fillStyle = g; wpCtx.beginPath(); wpCtx.arc(px, py, p.r * pulse, 0, Math.PI * 2); wpCtx.fill();
       }
     } else {
       const g = wpCtx.createRadialGradient(w * 0.5, h * 0.35, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.8);
       if (isLight) { g.addColorStop(0, '#ffffff'); g.addColorStop(0.6, '#f1f5fb'); g.addColorStop(1, '#dce5f1'); }
       else { g.addColorStop(0, '#14202e'); g.addColorStop(0.58, '#080e16'); g.addColorStop(1, '#020407'); }
-      wpCtx.fillStyle = g;
-      wpCtx.fillRect(0, 0, w, h);
+      wpCtx.fillStyle = g; wpCtx.fillRect(0, 0, w, h);
     }
   }
 
@@ -3104,12 +2647,12 @@
   function setSelectValue(selectEl, val) {
     if (!selectEl) return;
     const strVal = String(val);
-    if (Array.from(selectEl.options).some((o) => o.value === strVal)) {
-      selectEl.value = strVal;
-    }
+    if (Array.from(selectEl.options).some((o) => o.value === strVal)) selectEl.value = strVal;
   }
 
   function syncConfigPills() {
+    setSelectValue(el.selAutoFullscreen, state.autoFullscreen ? '1' : '0');
+    setSelectValue(el.selUiScale, String(state.uiScale));
     setSelectValue(el.selTransport, state.transport);
     setSelectValue(el.selResolution, state.config.maxSide);
     setSelectValue(el.selFps, state.config.fps);
@@ -3125,80 +2668,77 @@
 
   // ==================== Event Wiring ====================
   function bindEvents() {
-    // Top Dock reveal (ONLY in split / mirror-only / video-only)
-    el.dockRevealHandle.addEventListener('click', wakeTopDock);
-    el.topDock.addEventListener('pointerdown', wakeTopDock);
-    window.addEventListener('mousemove', (e) => {
-      if (e.clientY < 42 && state.layoutMode !== 'home' && state.layoutMode !== 'wallpaper-only') {
-        wakeTopDock();
-      }
-    }, { passive: true });
-
-    // 5-View Layout Navigation (Top Dock, Left Rail, and Right Wallpaper Panel Quick Strip)
-    document.querySelectorAll('.seg-btn, .rail-btn, .wp-nav-chip[data-layout]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const target = btn.dataset.layout;
-        if (target) setLayoutMode(target);
-      });
+    // Sole Master Control: Bottom-Left Floating Orb <-> Left Vertical Rail
+    el.cockpitOrb.addEventListener('click', (e) => {
+      e.stopPropagation();
+      expandMasterRail(true);
+    });
+    el.btnRailShrink.addEventListener('click', (e) => {
+      e.stopPropagation();
+      shrinkMasterRailToOrb();
+    });
+    el.cockpitRail.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      resetRailShrinkTimer();
     });
 
-    // Global Theme, Settings & Fullscreen
-    const toggleTheme = () => applyTheme(state.theme === 'dark' ? 'light' : 'dark');
-    el.btnTheme.addEventListener('click', toggleTheme);
+    document.querySelectorAll('.rail-btn[data-layout]').forEach((btn) => {
+      btn.addEventListener('click', () => setLayoutMode(btn.dataset.layout, false));
+    });
+
+    el.btnRailCarLink.addEventListener('click', openCarLinkModal);
+    const toggleTheme = () => { applyTheme(state.theme === 'dark' ? 'light' : 'dark'); resetRailShrinkTimer(); };
     el.btnRailTheme.addEventListener('click', toggleTheme);
     el.btnWpThemeToggle.addEventListener('click', toggleTheme);
 
-    el.btnSettings.addEventListener('click', () => {
+    el.btnRailSettings.addEventListener('click', () => {
+      shrinkMasterRailToOrb();
       closeWallpaperRightPanel();
       closeMirrorMoreMenu();
       fetchStatus();
       syncConfigPills();
       el.settingsModal.classList.remove('hidden');
     });
-    el.btnRailSettings.addEventListener('click', () => el.btnSettings.click());
     el.btnCloseSettings.addEventListener('click', () => el.settingsModal.classList.add('hidden'));
-    el.settingsModal.addEventListener('click', (e) => {
-      if (e.target === el.settingsModal) el.settingsModal.classList.add('hidden');
-    });
+    el.settingsModal.addEventListener('click', (e) => { if (e.target === el.settingsModal) el.settingsModal.classList.add('hidden'); });
 
-    el.btnPageFullscreen.addEventListener('click', togglePageFullscreen);
-    el.btnRailFullscreen.addEventListener('click', togglePageFullscreen);
-    el.btnWpPanelFullscreen.addEventListener('click', togglePageFullscreen);
+    el.btnRailFullscreen.addEventListener('click', () => { togglePageFullscreen(); shrinkMasterRailToOrb(); });
     document.addEventListener('fullscreenchange', syncFullscreenButtons);
     document.addEventListener('webkitfullscreenchange', syncFullscreenButtons);
 
-    // Manual Multi-Phone Switch Modal
+    // CarLink & Phone Music Modal
+    el.btnCarLinkApps.addEventListener('click', openCarLinkModal);
+    el.btnCloseCarLink.addEventListener('click', () => el.carLinkModal.classList.add('hidden'));
+    el.carLinkModal.addEventListener('click', (e) => { if (e.target === el.carLinkModal) el.carLinkModal.classList.add('hidden'); });
+    el.btnRefreshCarLink.addEventListener('click', () => loadCarLinkApps().then(() => showToast('已重新扫描手机车联应用')));
+    el.btnPhoneMusicPrev.addEventListener('click', () => { sendPhoneMediaAction('prev'); showToast('手机音乐：上一曲'); });
+    el.btnPhoneMusicPlay.addEventListener('click', () => { sendPhoneMediaAction('play_pause'); showToast('手机音乐：播放 / 暂停'); });
+    el.btnPhoneMusicNext.addEventListener('click', () => { sendPhoneMediaAction('next'); showToast('手机音乐：下一曲'); });
+    el.btnPhoneMusicMute.addEventListener('click', () => { sendPhoneMediaAction('mute'); showToast('手机音乐：静音切换'); });
+
+    // Manual Phone Switch Modal
     el.btnOpenPhoneSwitchFromSettings.addEventListener('click', () => {
       el.settingsModal.classList.add('hidden');
       openPhoneSwitchModal();
     });
     el.btnClosePhoneSwitch.addEventListener('click', () => el.phoneSwitchModal.classList.add('hidden'));
-    el.phoneSwitchModal.addEventListener('click', (e) => {
-      if (e.target === el.phoneSwitchModal) el.phoneSwitchModal.classList.add('hidden');
-    });
-    el.phoneHostForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      switchPhoneHost(el.inputPhoneHost.value);
-    });
+    el.phoneSwitchModal.addEventListener('click', (e) => { if (e.target === el.phoneSwitchModal) el.phoneSwitchModal.classList.add('hidden'); });
+    el.phoneHostForm.addEventListener('submit', (e) => { e.preventDefault(); switchPhoneHost(el.inputPhoneHost.value); });
     el.btnScanLanPhones.addEventListener('click', scanLanPhones);
 
-    // ==================== Mirror Auto-Hide HUD & Secondary Menu ====================
+    // Mirror Auto-Hide HUD & Secondary Menu
     el.mirrorRevealTop.addEventListener('click', (e) => { e.stopPropagation(); showMirrorHud(true); });
     el.mirrorRevealBottom.addEventListener('click', (e) => { e.stopPropagation(); showMirrorHud(true); });
-
-    // Interacting with any Mirror HUD control resets auto-hide timer
     el.mirrorDragBar.addEventListener('pointerdown', () => showMirrorHud(true));
     document.querySelector('.mirror-hud-bottom').addEventListener('pointerdown', () => showMirrorHud(true));
     el.mirrorMoreMenu.addEventListener('pointerdown', (e) => e.stopPropagation());
 
     el.btnMirrorFloatTop.addEventListener('click', () => setMirrorFloating(!state.mirrorFloating));
     el.btnMirrorFullscreenTop.addEventListener('click', toggleMirrorFullscreen);
-
     el.btnMirrorMore.addEventListener('click', (e) => {
       e.stopPropagation();
       const opening = el.mirrorMoreMenu.classList.contains('hidden');
       if (opening) {
-        el.carLinkSheet.classList.add('hidden');
         closeWallpaperRightPanel();
         el.mirrorMoreMenu.classList.remove('hidden');
         el.btnMirrorMore.classList.add('active');
@@ -3208,42 +2748,16 @@
         resetMirrorHudTimer();
       }
     });
-    el.btnCloseMirrorMore.addEventListener('click', () => {
-      closeMirrorMoreMenu();
-      resetMirrorHudTimer();
-    });
+    el.btnCloseMirrorMore.addEventListener('click', () => { closeMirrorMoreMenu(); resetMirrorHudTimer(); });
 
-    // Secondary Menu Actions (Fit/Cover, Edge-Snap, Float, Rotate, Freeze, Settings)
-    el.btnMoreFitContain.addEventListener('click', () => {
-      state.mirrorFit = 'contain';
-      applyMirrorCanvasTransform();
-      showToast('画面填充：适应完整显示');
-    });
-    el.btnMoreFitCover.addEventListener('click', () => {
-      state.mirrorFit = 'cover';
-      applyMirrorCanvasTransform();
-      showToast('画面填充：铺满无黑边');
-    });
+    el.btnMoreFitContain.addEventListener('click', () => { state.mirrorFit = 'contain'; applyMirrorCanvasTransform(); showToast('画面填充：适应完整显示'); });
+    el.btnMoreFitCover.addEventListener('click', () => { state.mirrorFit = 'cover'; applyMirrorCanvasTransform(); showToast('画面填充：铺满无黑边'); });
     el.btnMoreAutoWidth.addEventListener('click', () => {
-      setMirrorFloating(false, true);
-      state.widthMode = 'auto';
-      localStorage.setItem(STORAGE_KEYS.widthMode, 'auto');
-      syncConfigPills();
-      updateMirrorWidth();
-      closeMirrorMoreMenu();
-      resetMirrorHudTimer();
-      showToast('已按手机画面比例贴合宽度');
+      setMirrorFloating(false, true); state.widthMode = 'auto'; localStorage.setItem(STORAGE_KEYS.widthMode, 'auto');
+      syncConfigPills(); updateMirrorWidth(); closeMirrorMoreMenu(); resetMirrorHudTimer(); showToast('已贴合手机比例');
     });
-    el.btnMoreEdgeSplit.addEventListener('click', () => {
-      setMirrorFloating(false, true);
-      setLayoutMode('split');
-      closeMirrorMoreMenu();
-      showToast('已切换左贴边双屏模式');
-    });
-    el.btnMoreFloat.addEventListener('click', () => {
-      closeMirrorMoreMenu();
-      setMirrorFloating(!state.mirrorFloating);
-    });
+    el.btnMoreEdgeSplit.addEventListener('click', () => { setMirrorFloating(false, true); setLayoutMode('split'); closeMirrorMoreMenu(); showToast('已切换左贴边双屏'); });
+    el.btnMoreFloat.addEventListener('click', () => { closeMirrorMoreMenu(); setMirrorFloating(!state.mirrorFloating); });
     el.btnMoreRotate.addEventListener('click', () => {
       state.mirrorRotation = (state.mirrorRotation + 90) % 360;
       applyMirrorCanvasTransform();
@@ -3257,230 +2771,106 @@
       el.mirrorFreezeLabel.textContent = state.mirrorFrozen ? '恢复画面' : '冻结画面';
       showToast(state.mirrorFrozen ? '投屏画面已冻结' : '投屏画面已恢复');
     });
-    el.btnMoreOpenSettings.addEventListener('click', () => {
-      closeMirrorMoreMenu();
-      el.btnSettings.click();
-    });
+    el.btnMoreOpenSettings.addEventListener('click', () => { closeMirrorMoreMenu(); el.btnRailSettings.click(); });
 
-    // Mirror Navigation Keys, CarLink & Touch Toggle
     el.btnNavBack.addEventListener('click', () => { sendWsCommand({ type: 'nav_key', key: 'back' }); resetMirrorHudTimer(); });
     el.btnNavHome.addEventListener('click', () => { sendWsCommand({ type: 'nav_key', key: 'home' }); resetMirrorHudTimer(); });
     el.btnNavRecents.addEventListener('click', () => { sendWsCommand({ type: 'nav_key', key: 'recents' }); resetMirrorHudTimer(); });
-
     el.btnToggleTouch.addEventListener('click', () => {
-      if (!state.touchServiceEnabled) {
-        showToast('请先在手机 App 开启「车机反向触控（无障碍）」', 3200);
-        return;
-      }
+      if (!state.touchServiceEnabled) { showToast('请先在手机 App 开启「车机反向触控（无障碍）」', 3200); return; }
       state.touchInteractive = !state.touchInteractive;
       updateTouchControlUi();
-      showToast(state.touchInteractive ? '车机反向触控已开启' : '车机反向触控已暂停（轻点画面呼出按键）');
+      showToast(state.touchInteractive ? '车机反向触控已开启' : '车机反向触控已暂停');
       resetMirrorHudTimer();
     });
 
-    el.btnCarLinkApps.addEventListener('click', () => {
-      const opening = el.carLinkSheet.classList.contains('hidden');
-      closeMirrorMoreMenu();
-      el.carLinkSheet.classList.toggle('hidden', !opening);
-      if (opening) {
-        loadCarLinkApps();
-        showMirrorHud(false);
-      } else {
-        resetMirrorHudTimer();
-      }
-    });
-    el.btnCloseCarLink.addEventListener('click', () => {
-      el.carLinkSheet.classList.add('hidden');
-      resetMirrorHudTimer();
-    });
-    el.btnRefreshCarLink.addEventListener('click', () => {
-      loadCarLinkApps().then(() => showToast('已重新扫描手机车联应用'));
-    });
-
-    // Standby & Disconnect Pill Actions
+    // Standby & Disconnect Pill
     el.btnReconnectMirror.addEventListener('click', startMirrorStream);
-    el.btnPureWallpaperMode.addEventListener('click', () => {
-      state.autoCollapsedByStop = false;
-      setLayoutMode('wallpaper-only');
-      applyDisconnectPromptUi();
-    });
-    el.btnHideStandby.addEventListener('click', () => {
-      state.disconnectDismissed = true;
-      applyDisconnectPromptUi();
-      showToast('已隐藏等待卡片');
-    });
-    el.btnMiniRestoreSplit.addEventListener('click', () => {
-      state.autoCollapsedByStop = false;
-      state.disconnectDismissed = false;
-      setLayoutMode('home');
-      applyDisconnectPromptUi();
-    });
+    el.btnPureWallpaperMode.addEventListener('click', () => { state.autoCollapsedByStop = false; setLayoutMode('wallpaper-only'); applyDisconnectPromptUi(); });
+    el.btnHideStandby.addEventListener('click', () => { state.disconnectDismissed = true; applyDisconnectPromptUi(); showToast('已隐藏等待卡片'); });
+    el.btnMiniRestoreSplit.addEventListener('click', () => { state.autoCollapsedByStop = false; state.disconnectDismissed = false; setLayoutMode('split'); applyDisconnectPromptUi(); });
     el.btnMiniReconnect.addEventListener('click', () => { startMirrorStream(); showToast('正在尝试重新连接手机…'); });
-    el.btnMiniDismiss.addEventListener('click', () => {
-      state.disconnectDismissed = true;
-      el.miniDisconnectPill.classList.add('hidden');
-    });
+    el.btnMiniDismiss.addEventListener('click', () => { state.disconnectDismissed = true; el.miniDisconnectPill.classList.add('hidden'); });
 
-    // ==================== Right-Side Wallpaper Control Panel ====================
+    // Right-Side Wallpaper Control Panel & Click-Outside Dismissal
     el.btnCloseWpPanel.addEventListener('click', closeWallpaperRightPanel);
-    el.wallpaperRightPanel.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      resetWpPanelAutoHide();
-    });
+    el.wallpaperRightPanel.addEventListener('pointerdown', (e) => { e.stopPropagation(); resetWpPanelAutoHide(); });
 
-    // Clicking anywhere outside Right Wallpaper Panel closes it cleanly
     document.addEventListener('pointerdown', (e) => {
-      if (state.wpPanelOpen && !e.target.closest('#wallpaperRightPanel') && !e.target.closest('#playerViewport') && !e.target.closest('#btnHomeOpenWallpaper')) {
+      if (state.railExpanded && !e.target.closest('#cockpitRail') && !e.target.closest('#cockpitOrb')) {
+        shrinkMasterRailToOrb();
+      }
+      if (state.wpPanelOpen && !e.target.closest('#wallpaperRightPanel') && !e.target.closest('#playerViewport')) {
         closeWallpaperRightPanel();
       }
       if (!el.mirrorMoreMenu.classList.contains('hidden') && !e.target.closest('#mirrorMoreMenu') && !e.target.closest('#btnMirrorMore')) {
-        closeMirrorMoreMenu();
-        resetMirrorHudTimer();
+        closeMirrorMoreMenu(); resetMirrorHudTimer();
       }
     });
 
-    // Brightness Mode, Sliders & Auto Theme
-    el.btnWpModeAuto.addEventListener('click', () => {
-      state.wpBrightnessMode = 'auto';
-      localStorage.setItem(STORAGE_KEYS.wpBrightnessMode, 'auto');
-      applyWallpaperBrightness();
-      resetWpPanelAutoHide();
-    });
-    el.btnWpModeManual.addEventListener('click', () => {
-      state.wpBrightnessMode = 'manual';
-      localStorage.setItem(STORAGE_KEYS.wpBrightnessMode, 'manual');
-      applyWallpaperBrightness();
-      resetWpPanelAutoHide();
-    });
-    el.wpBrightnessSlider.addEventListener('input', () => {
-      state.wpBrightness = parseInt(el.wpBrightnessSlider.value, 10) || 100;
-      localStorage.setItem(STORAGE_KEYS.wpBrightness, String(state.wpBrightness));
-      applyWallpaperBrightness();
-      resetWpPanelAutoHide();
-    });
-    el.wpMaskSlider.addEventListener('input', () => {
-      state.wpMaskOpacity = parseInt(el.wpMaskSlider.value, 10) || 0;
-      localStorage.setItem(STORAGE_KEYS.wpMaskOpacity, String(state.wpMaskOpacity));
-      applyWallpaperBrightness();
-      resetWpPanelAutoHide();
-    });
+    // Brightness Mode, Sliders & Clock Size
+    el.btnWpModeAuto.addEventListener('click', () => { state.wpBrightnessMode = 'auto'; localStorage.setItem(STORAGE_KEYS.wpBrightnessMode, 'auto'); applyWallpaperBrightness(); resetWpPanelAutoHide(); });
+    el.btnWpModeManual.addEventListener('click', () => { state.wpBrightnessMode = 'manual'; localStorage.setItem(STORAGE_KEYS.wpBrightnessMode, 'manual'); applyWallpaperBrightness(); resetWpPanelAutoHide(); });
+    el.wpBrightnessSlider.addEventListener('input', () => { state.wpBrightness = parseInt(el.wpBrightnessSlider.value, 10) || 100; localStorage.setItem(STORAGE_KEYS.wpBrightness, String(state.wpBrightness)); applyWallpaperBrightness(); resetWpPanelAutoHide(); });
+    el.wpMaskSlider.addEventListener('input', () => { state.wpMaskOpacity = parseInt(el.wpMaskSlider.value, 10) || 0; localStorage.setItem(STORAGE_KEYS.wpMaskOpacity, String(state.wpMaskOpacity)); applyWallpaperBrightness(); resetWpPanelAutoHide(); });
     el.btnWpAutoTheme.addEventListener('click', () => {
-      state.wpAutoTheme = !state.wpAutoTheme;
-      localStorage.setItem(STORAGE_KEYS.wpAutoTheme, state.wpAutoTheme ? '1' : '0');
-      applyWallpaperBrightness();
-      showToast(state.wpAutoTheme ? '已开启按时间自动切换日间/夜间主题' : '已关闭按时间切换日夜');
+      state.wpAutoTheme = !state.wpAutoTheme; localStorage.setItem(STORAGE_KEYS.wpAutoTheme, state.wpAutoTheme ? '1' : '0');
+      applyWallpaperBrightness(); showToast(state.wpAutoTheme ? '已开启按时间自动切换日间/夜间主题' : '已关闭按时间切换日夜');
     });
 
-    // Clock Visibility & Adjustable Size
-    el.btnWpToggleClock.addEventListener('click', () => {
-      state.showClock = !state.showClock;
-      localStorage.setItem(STORAGE_KEYS.clock, state.showClock ? '1' : '0');
-      applyClockSettings();
-    });
-    el.btnWpToggleDate.addEventListener('click', () => {
-      state.showClockDate = !state.showClockDate;
-      localStorage.setItem(STORAGE_KEYS.clockDate, state.showClockDate ? '1' : '0');
-      applyClockSettings();
-    });
-    el.wpClockSizeSlider.addEventListener('input', () => {
-      state.clockScale = clamp(parseInt(el.wpClockSizeSlider.value, 10) || 100, 50, 180);
-      localStorage.setItem(STORAGE_KEYS.clockScale, String(state.clockScale));
-      applyClockSettings();
-      resetWpPanelAutoHide();
-    });
+    el.btnWpToggleClock.addEventListener('click', () => { state.showClock = !state.showClock; localStorage.setItem(STORAGE_KEYS.clock, state.showClock ? '1' : '0'); applyClockSettings(); });
+    el.btnWpToggleDate.addEventListener('click', () => { state.showClockDate = !state.showClockDate; localStorage.setItem(STORAGE_KEYS.clockDate, state.showClockDate ? '1' : '0'); applyClockSettings(); });
+    el.wpClockSizeSlider.addEventListener('input', () => { state.clockScale = clamp(parseInt(el.wpClockSizeSlider.value, 10) || 100, 50, 180); localStorage.setItem(STORAGE_KEYS.clockScale, String(state.clockScale)); applyClockSettings(); resetWpPanelAutoHide(); });
     document.querySelectorAll('.wp-size-preset').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.clockScale = clamp(parseInt(btn.dataset.scale, 10) || 100, 50, 180);
-        localStorage.setItem(STORAGE_KEYS.clockScale, String(state.clockScale));
-        applyClockSettings();
-        resetWpPanelAutoHide();
-      });
+      btn.addEventListener('click', () => { state.clockScale = clamp(parseInt(btn.dataset.scale, 10) || 100, 50, 180); localStorage.setItem(STORAGE_KEYS.clockScale, String(state.clockScale)); applyClockSettings(); resetWpPanelAutoHide(); });
     });
 
-    // Wallpaper Library Controls
-    el.btnWallpaperMute.addEventListener('click', () => {
-      state.wallpaperMuted = !state.wallpaperMuted;
-      localStorage.setItem(STORAGE_KEYS.wallpaperMuted, state.wallpaperMuted ? '1' : '0');
-      updateWallpaperMuteUi();
-    });
-    el.btnRefreshWallpapers.addEventListener('click', () => {
-      loadPhoneWallpapers().then(() => showToast('已刷新壁纸库'));
-    });
+    el.btnRefreshWallpapers.addEventListener('click', () => loadPhoneWallpapers().then(() => showToast('已刷新壁纸库')));
     el.btnPickPhoneVideoAsWp.addEventListener('click', () => {
       const opening = el.phoneVideoWpPicker.classList.contains('hidden');
       el.phoneVideoWpPicker.classList.toggle('hidden', !opening);
-      if (opening) {
-        loadPhoneMedia();
-        renderPhoneVideoWpPicker();
-      }
+      if (opening) { loadPhoneMedia(); renderPhoneVideoWpPicker(); }
     });
     el.wallpaperFileInput.addEventListener('change', async (e) => {
       const files = Array.from(e.target.files || []);
       if (!files.length) return;
       let firstItem = null;
       for (let i = 0; i < files.length; i++) {
-        const f = files[i];
-        const id = `localwp_${Date.now()}_${i}`;
+        const f = files[i], id = `localwp_${Date.now()}_${i}`;
         const item = { id, title: f.name, mimeType: f.type || 'video/mp4', size: f.size, url: URL.createObjectURL(f) };
-        if (f.size <= 120 * 1024 * 1024) {
-          await OfflineWallpaperDB.put({ id, title: f.name, mimeType: item.mimeType, size: f.size, blob: f, savedAt: Date.now() });
-        }
+        if (f.size <= 120 * 1024 * 1024) await OfflineWallpaperDB.put({ id, title: f.name, mimeType: item.mimeType, size: f.size, blob: f, savedAt: Date.now() });
         if (!firstItem) firstItem = item;
       }
-      await refreshOfflineWallpapers();
-      renderCustomWallpaperList();
-      if (firstItem) {
-        applyMediaWallpaper(firstItem, { autoCache: false });
-        showToast(`已设为离线动态壁纸：${firstItem.title}`);
-      }
+      await refreshOfflineWallpapers(); renderCustomWallpaperList();
+      if (firstItem) { applyMediaWallpaper(firstItem, { autoCache: false }); showToast(`已设为离线动态壁纸：${firstItem.title}`); }
       e.target.value = '';
     });
 
-    // ==================== Dedicated Video Player Controls ====================
-    el.btnToggleDrawer.addEventListener('click', () => {
-      if (el.playlistDrawer.classList.contains('open')) closePlaylistDrawer();
-      else openPlaylistDrawer();
-    });
+    // Dedicated Video Controls
+    el.btnToggleDrawer.addEventListener('click', () => { if (el.playlistDrawer.classList.contains('open')) closePlaylistDrawer(); else openPlaylistDrawer(); });
     el.btnCloseDrawer.addEventListener('click', () => closePlaylistDrawer());
-    el.btnStopVideo.addEventListener('click', () => {
-      stopVideoPlayback(true);
-      showToast('已关闭视频');
-    });
+    el.btnStopVideo.addEventListener('click', () => { stopVideoPlayback(); showToast('已关闭视频'); });
 
     el.btnEmptyOpenPhone.addEventListener('click', () => openPlaylistDrawer('phone'));
     el.btnEmptyOpenStreams.addEventListener('click', () => openPlaylistDrawer('streams'));
-    el.localFileInputEmpty.addEventListener('change', (e) => {
-      handleLocalFilesSelected(Array.from(e.target.files || []));
-      e.target.value = '';
-    });
+    el.localFileInputEmpty.addEventListener('change', (e) => { handleLocalFilesSelected(Array.from(e.target.files || [])); e.target.value = ''; });
 
     el.btnPlayPause.addEventListener('click', () => {
-      if (state.playerMode !== 'video') {
-        openPlaylistDrawer('phone');
-        return;
-      }
+      if (state.playerMode !== 'video') { openPlaylistDrawer('phone'); return; }
       if (el.mediaVideo.paused) el.mediaVideo.play().catch(() => {});
       else el.mediaVideo.pause();
     });
     el.btnPrevTrack.addEventListener('click', () => playStep(-1));
     el.btnNextTrack.addEventListener('click', () => playStep(1));
-    el.btnMute.addEventListener('click', () => {
-      el.mediaVideo.muted = !el.mediaVideo.muted;
-      el.btnMute.textContent = el.mediaVideo.muted ? '🔇' : '🔊';
-    });
+    el.btnMute.addEventListener('click', () => { el.mediaVideo.muted = !el.mediaVideo.muted; el.btnMute.textContent = el.mediaVideo.muted ? '🔇' : '🔊'; });
     el.btnSpeed.addEventListener('click', () => {
       state.speedIdx = (state.speedIdx + 1) % state.speeds.length;
       const spd = state.speeds[state.speedIdx];
-      el.mediaVideo.playbackRate = spd;
-      el.btnSpeed.textContent = `${spd}x`;
+      el.mediaVideo.playbackRate = spd; el.btnSpeed.textContent = `${spd}x`;
     });
-    el.btnLoop.addEventListener('click', () => {
-      state.loopMode = state.loopMode === 'list' ? 'single' : 'list';
-      el.btnLoop.textContent = state.loopMode === 'list' ? '列表循环' : '单曲循环';
-    });
+    el.btnLoop.addEventListener('click', () => { state.loopMode = state.loopMode === 'list' ? 'single' : 'list'; el.btnLoop.textContent = state.loopMode === 'list' ? '列表循环' : '单曲循环'; });
     el.btnPlayerFit.addEventListener('click', () => {
-      const order = ['contain', 'cover', 'fill'];
-      const labels = { contain: '适应', cover: '铺满', fill: '拉伸' };
+      const order = ['contain', 'cover', 'fill'], labels = { contain: '适应', cover: '铺满', fill: '拉伸' };
       const next = order[(order.indexOf(state.fitMode) + 1) % order.length];
       state.fitMode = next;
       el.playerViewport.classList.remove('fit-contain', 'fit-cover', 'fit-fill');
@@ -3489,10 +2879,9 @@
     });
     el.btnPlayerFullscreen.addEventListener('click', toggleVideoFullscreen);
     el.btnRetryPlay.addEventListener('click', () => { if (state.currentTrack) playTrack(state.currentTrack); });
-    el.btnErrorCloseVideo.addEventListener('click', () => stopVideoPlayback(true));
+    el.btnErrorCloseVideo.addEventListener('click', stopVideoPlayback);
     el.mediaVideo.addEventListener('dblclick', toggleVideoFullscreen);
 
-    // Video Playlist Drawer Tabs (Phone Videos / Streams ONLY)
     document.querySelectorAll('.drawer-tab').forEach((tab) => {
       tab.addEventListener('click', () => {
         document.querySelectorAll('.drawer-tab').forEach((t) => t.classList.remove('active'));
@@ -3503,33 +2892,17 @@
       });
     });
 
-    el.btnRefreshPhoneMedia.addEventListener('click', () => {
-      loadPhoneMedia().then(() => showToast(`已刷新手机视频（共 ${state.phoneMedia.length} 个）`));
-    });
-    el.localFileInput.addEventListener('change', (e) => {
-      handleLocalFilesSelected(Array.from(e.target.files || []));
-      e.target.value = '';
-    });
-
+    el.btnRefreshPhoneMedia.addEventListener('click', () => loadPhoneMedia().then(() => showToast(`已刷新手机视频（共 ${state.phoneMedia.length} 个）`)));
+    el.localFileInput.addEventListener('change', (e) => { handleLocalFilesSelected(Array.from(e.target.files || [])); e.target.value = ''; });
     el.addUrlForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const url = el.inputStreamUrl.value.trim();
       if (!url) return;
       const title = el.inputStreamTitle.value.trim() || url.split('/').pop().split('?')[0] || '自定义流媒体';
-      const item = {
-        id: `url_${Date.now()}`,
-        title,
-        url,
-        isLive: /\.m3u8/i.test(url),
-        sourceLabel: /\.m3u8/i.test(url) ? 'M3U8 直播' : '网络视频',
-      };
-      state.streams.unshift(item);
-      await saveStreamsToServer();
-      renderStreamList();
-      playTrack(item, 'streams', 0);
-      closePlaylistDrawer(true);
-      el.inputStreamTitle.value = '';
-      el.inputStreamUrl.value = '';
+      const item = { id: `url_${Date.now()}`, title, url, isLive: /\.m3u8/i.test(url), sourceLabel: /\.m3u8/i.test(url) ? 'M3U8 直播' : '网络视频' };
+      state.streams.unshift(item); await saveStreamsToServer(); renderStreamList();
+      playTrack(item, 'streams', 0); closePlaylistDrawer(true);
+      el.inputStreamTitle.value = ''; el.inputStreamUrl.value = '';
       showToast(`已添加并开始播放：${title}`);
     });
 
@@ -3540,70 +2913,34 @@
     el.btnCancelM3u.addEventListener('click', closeM3u);
     el.m3uModal.addEventListener('click', (e) => { if (e.target === el.m3uModal) closeM3u(); });
     el.m3uFileInput.addEventListener('change', (e) => {
-      const file = e.target.files && e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => { el.m3uTextArea.value = String(reader.result || ''); };
-      reader.readAsText(file, 'utf-8');
-      e.target.value = '';
+      const file = e.target.files && e.target.files[0]; if (!file) return;
+      const reader = new FileReader(); reader.onload = () => { el.m3uTextArea.value = String(reader.result || ''); };
+      reader.readAsText(file, 'utf-8'); e.target.value = '';
     });
     el.btnConfirmM3u.addEventListener('click', async () => {
       const parsed = parseM3uText(el.m3uTextArea.value);
       if (!parsed.length) { showToast('未识别到有效的 http/https 直播流链接'); return; }
-      state.streams = [...parsed, ...state.streams];
-      await saveStreamsToServer();
-      renderStreamList();
-      closeM3u();
-      el.m3uTextArea.value = '';
-      showToast(`成功导入 ${parsed.length} 个直播源/视频`);
+      state.streams = [...parsed, ...state.streams]; await saveStreamsToServer(); renderStreamList();
+      closeM3u(); el.m3uTextArea.value = ''; showToast(`成功导入 ${parsed.length} 个直播源/视频`);
     });
 
-    // ==================== Modular Home Cards ====================
-    const sendPhoneMediaAction = (action) => {
-      if (!sendWsCommand({ type: 'phone_media', action })) {
-        fetch(apiUrl('/api/phone/media'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action }),
-        }).catch(() => {});
+    // Settings Dropdowns
+    el.selAutoFullscreen.addEventListener('change', () => {
+      state.autoFullscreen = el.selAutoFullscreen.value === '1';
+      localStorage.setItem(STORAGE_KEYS.autoFullscreen, el.selAutoFullscreen.value);
+      if (state.autoFullscreen && !isNativeFullscreen()) {
+        state.userExitedFullscreen = false;
+        requestNativeFullscreen(true);
       }
-    };
-
-    el.btnHomeMediaTarget.addEventListener('click', () => {
-      state.homeMediaTarget = state.homeMediaTarget === 'car' ? 'phone' : 'car';
-      el.btnHomeMediaTarget.textContent = state.homeMediaTarget === 'phone' ? '控:手机音乐' : '控:车机';
-      updateHomeMediaCardUi();
-      showToast(state.homeMediaTarget === 'phone' ? '已切换：主页按键直控手机后台音乐' : '已切换：主页按键控制车机视频播放器');
+      showToast(state.autoFullscreen ? '已开启打开后自动全屏' : '已关闭自动全屏');
     });
-    el.btnHomePrev.addEventListener('click', () => {
-      if (state.homeMediaTarget === 'phone') { sendPhoneMediaAction('prev'); showToast('手机后台：上一曲'); }
-      else playStep(-1);
+    el.selUiScale.addEventListener('change', () => {
+      applyUiScale(parseFloat(el.selUiScale.value));
+      showToast(`车机按键缩放已设为 ${Math.round(state.uiScale * 100)}%`);
     });
-    el.btnHomeNext.addEventListener('click', () => {
-      if (state.homeMediaTarget === 'phone') { sendPhoneMediaAction('next'); showToast('手机后台：下一曲'); }
-      else playStep(1);
-    });
-    el.btnHomePlayPause.addEventListener('click', () => {
-      if (state.homeMediaTarget === 'phone') { sendPhoneMediaAction('play_pause'); showToast('手机后台：播放/暂停'); }
-      else el.btnPlayPause.click();
-    });
-    el.btnHomeMute.addEventListener('click', () => {
-      if (state.homeMediaTarget === 'phone') { sendPhoneMediaAction('mute'); showToast('手机后台：静音切换'); return; }
-      el.btnMute.click();
-      el.btnHomeMute.textContent = el.mediaVideo.muted ? '🔇' : '🔊';
-    });
-    el.btnHomeOpenVideo.addEventListener('click', () => openPlaylistDrawer('phone'));
-    el.btnHomeOpenWallpaper.addEventListener('click', () => toggleWallpaperRightPanel());
-    el.btnHomeRefreshCarLink.addEventListener('click', () => {
-      loadCarLinkApps().then(() => showToast('已刷新手机车联应用'));
-    });
-
-    // ==================== Settings Dropdowns ====================
     el.selTransport.addEventListener('change', () => {
-      state.transport = el.selTransport.value;
-      localStorage.setItem(STORAGE_KEYS.transport, state.transport);
-      startMirrorStream();
-      showToast(state.transport === 'ws' ? '已切换至 WebSocket 低延迟模式' : '已切换至 MJPEG 兼容模式');
+      state.transport = el.selTransport.value; localStorage.setItem(STORAGE_KEYS.transport, state.transport);
+      startMirrorStream(); showToast(state.transport === 'ws' ? '已切换至 WebSocket 低延迟模式' : '已切换至 MJPEG 兼容模式');
     });
     el.selResolution.addEventListener('change', () => pushConfigToPhone({ maxSide: parseInt(el.selResolution.value, 10) }));
     el.selFps.addEventListener('change', () => pushConfigToPhone({ fps: parseInt(el.selFps.value, 10) }));
@@ -3611,75 +2948,42 @@
     el.selMirrorHudTimeout.addEventListener('change', () => {
       state.mirrorHudTimeout = parseInt(el.selMirrorHudTimeout.value, 10) || 0;
       localStorage.setItem(STORAGE_KEYS.mirrorHudTimeout, String(state.mirrorHudTimeout));
-      if (state.mirrorHudTimeout === 0) {
-        showMirrorHud(false);
-        showToast('投屏按键已设为常驻显示');
-      } else {
-        resetMirrorHudTimer();
-        showToast(`投屏按键将在 ${state.mirrorHudTimeout / 1000} 秒后自动隐藏`);
-      }
+      if (state.mirrorHudTimeout === 0) { showMirrorHud(false); showToast('投屏按键已设为常驻显示'); }
+      else { resetMirrorHudTimer(); showToast(`投屏按键将在 ${state.mirrorHudTimeout / 1000} 秒后自动隐藏`); }
     });
     el.selWpBrightnessMode.addEventListener('change', () => {
-      state.wpBrightnessMode = el.selWpBrightnessMode.value;
-      localStorage.setItem(STORAGE_KEYS.wpBrightnessMode, state.wpBrightnessMode);
+      state.wpBrightnessMode = el.selWpBrightnessMode.value; localStorage.setItem(STORAGE_KEYS.wpBrightnessMode, state.wpBrightnessMode);
       applyWallpaperBrightness();
-      showToast(state.wpBrightnessMode === 'auto' ? '壁纸亮度已设为按时间自动护眼调节' : '壁纸亮度已设为手动固定模式');
     });
     el.selWidthPreset.addEventListener('change', () => {
-      state.widthMode = el.selWidthPreset.value;
-      localStorage.setItem(STORAGE_KEYS.widthMode, state.widthMode);
-      updateMirrorWidth();
+      state.widthMode = el.selWidthPreset.value; localStorage.setItem(STORAGE_KEYS.widthMode, state.widthMode); updateMirrorWidth();
     });
     el.selAutoWallpaper.addEventListener('change', () => {
-      state.autoWallpaperOnStop = el.selAutoWallpaper.value === '1';
-      localStorage.setItem(STORAGE_KEYS.autoWallpaperOnStop, el.selAutoWallpaper.value);
+      state.autoWallpaperOnStop = el.selAutoWallpaper.value === '1'; localStorage.setItem(STORAGE_KEYS.autoWallpaperOnStop, el.selAutoWallpaper.value);
     });
     el.selDlnaKeepOnStop.addEventListener('change', () => {
-      state.dlnaKeepOnStop = el.selDlnaKeepOnStop.value === '1';
-      localStorage.setItem(STORAGE_KEYS.dlnaKeepOnStop, el.selDlnaKeepOnStop.value);
+      state.dlnaKeepOnStop = el.selDlnaKeepOnStop.value === '1'; localStorage.setItem(STORAGE_KEYS.dlnaKeepOnStop, el.selDlnaKeepOnStop.value);
     });
     el.selDisconnectMode.addEventListener('change', () => {
-      state.disconnectMode = el.selDisconnectMode.value;
-      state.disconnectDismissed = false;
-      localStorage.setItem(STORAGE_KEYS.disconnectMode, state.disconnectMode);
-      applyDisconnectPromptUi();
+      state.disconnectMode = el.selDisconnectMode.value; state.disconnectDismissed = false;
+      localStorage.setItem(STORAGE_KEYS.disconnectMode, state.disconnectMode); applyDisconnectPromptUi();
     });
 
-    window.addEventListener('resize', () => {
-      updateMirrorWidth();
-      layoutMirrorCanvas();
-      resizeWallpaperCanvas();
-      scheduleViewportHint(false);
-    });
-
+    window.addEventListener('resize', () => { updateMirrorWidth(); layoutMirrorCanvas(); resizeWallpaperCanvas(); scheduleViewportHint(false); });
     if (typeof ResizeObserver === 'function') {
-      const ro = new ResizeObserver(() => {
-        layoutMirrorCanvas();
-        resizeWallpaperCanvas();
-        scheduleViewportHint(false);
-      });
-      ro.observe(el.mirrorViewport);
-      ro.observe(el.playerViewport);
+      const ro = new ResizeObserver(() => { layoutMirrorCanvas(); resizeWallpaperCanvas(); scheduleViewportHint(false); });
+      ro.observe(el.mirrorViewport); ro.observe(el.playerViewport);
     }
 
-    // Keyboard shortcuts
     window.addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
       if (e.key === 'f' || e.key === 'F') togglePageFullscreen();
-      if (e.key === '0') setLayoutMode('home');
       if (e.key === '1') setLayoutMode('split');
       if (e.key === '2') setLayoutMode('mirror-only');
       if (e.key === '3') setLayoutMode('video-only');
       if (e.key === '4') setLayoutMode('wallpaper-only');
-      if (e.key === 'Escape') {
-        closeWallpaperRightPanel();
-        closeMirrorMoreMenu();
-        closePlaylistDrawer(true);
-      }
-      if (e.key === ' ' && state.playerMode === 'video') {
-        e.preventDefault();
-        el.mediaVideo.paused ? el.mediaVideo.play() : el.mediaVideo.pause();
-      }
+      if (e.key === 'Escape') { closeWallpaperRightPanel(); closeMirrorMoreMenu(); closePlaylistDrawer(true); el.carLinkModal.classList.add('hidden'); }
+      if (e.key === ' ' && state.playerMode === 'video') { e.preventDefault(); el.mediaVideo.paused ? el.mediaVideo.play() : el.mediaVideo.pause(); }
     });
   }
 
@@ -3689,10 +2993,12 @@
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
 
+    applyUiScale(state.uiScale);
     applyTheme(state.theme, true);
     applyWallpaperBrightness();
     applyClockSettings();
-    setLayoutMode('home');
+    setLayoutMode('split', true);
+    expandMasterRail(true); // Briefly show left master rail, then smoothly shrink into Bottom-Left Orb!
     applyMirrorCanvasTransform();
     setupSplitResizer();
     setupMirrorReverseTouch();
@@ -3709,8 +3015,7 @@
 
     await loadPhoneWallpapers();
     if (state.wallpaperMediaId) {
-      const merged = getMergedCustomWallpapers();
-      const savedWp = merged.find((w) => w.id === state.wallpaperMediaId);
+      const savedWp = getMergedCustomWallpapers().find((w) => w.id === state.wallpaperMediaId);
       if (savedWp) await applyMediaWallpaper(savedWp, { autoCache: false });
       else enterWallpaperMode(state.wallpaperId);
     } else {
@@ -3724,6 +3029,7 @@
     loadStreamsFromServer();
     loadCarLinkApps();
     startMirrorStream();
+    initAutoFullscreen();
   }
 
   document.addEventListener('DOMContentLoaded', init);
