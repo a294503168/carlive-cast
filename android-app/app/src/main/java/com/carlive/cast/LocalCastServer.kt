@@ -227,18 +227,19 @@ class LocalCastServer(
     }
 
     fun broadcastMeta() {
-        val bgRunning = bgVirtualDisplay.isRunning
+        val slot0Bg = bgVirtualDisplay.isSlotRunning(0)
+        val anyBg = bgVirtualDisplay.isRunning
         val meta = JSONObject().apply {
             put("type", "meta")
             put("phoneName", getPhoneDisplayName())
-            put("mirrorActive", captureEngine.isRunning || bgRunning)
-            put("mirrorMode", if (bgRunning) "bg_virtual" else "screen_mirror")
+            put("mirrorActive", captureEngine.isRunning || slot0Bg)
+            put("mirrorMode", if (slot0Bg) "bg_virtual" else "screen_mirror")
             put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson())
-            put("capturedContentVisible", if (bgRunning) true else captureEngine.capturedContentVisible)
-            put("singleAppMode", if (bgRunning) false else captureEngine.singleAppModeDetected)
-            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled || bgRunning)
-            put("width", if (bgRunning) bgVirtualDisplay.width else captureEngine.captureWidth)
-            put("height", if (bgRunning) bgVirtualDisplay.height else captureEngine.captureHeight)
+            put("capturedContentVisible", if (slot0Bg) true else captureEngine.capturedContentVisible)
+            put("singleAppMode", if (slot0Bg) false else captureEngine.singleAppModeDetected)
+            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled || anyBg)
+            put("width", if (slot0Bg) (bgVirtualDisplay.getSlotInfo(0)?.width ?: bgVirtualDisplay.width) else captureEngine.captureWidth)
+            put("height", if (slot0Bg) (bgVirtualDisplay.getSlotInfo(0)?.height ?: bgVirtualDisplay.height) else captureEngine.captureHeight)
             put("clients", wsClients.size)
             put("config", settings.config.toJson())
             put("dlna", dlnaReceiver.getStatusSnapshot().toJson())
@@ -408,19 +409,20 @@ class LocalCastServer(
             // REST API endpoints
             when {
                 path == "/api/status" && method == "GET" -> {
-                    val bgRunning = bgVirtualDisplay.isRunning
+                    val slot0Bg = bgVirtualDisplay.isSlotRunning(0)
+                    val anyBg = bgVirtualDisplay.isRunning
                     val json = JSONObject().apply {
                         put("phoneName", getPhoneDisplayName())
                         put("port", boundPort)
-                        put("mirrorActive", captureEngine.isRunning || bgRunning)
-                        put("mirrorMode", if (bgRunning) "bg_virtual" else "screen_mirror")
+                        put("mirrorActive", captureEngine.isRunning || slot0Bg)
+                        put("mirrorMode", if (slot0Bg) "bg_virtual" else "screen_mirror")
                         put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson())
-                        put("capturedContentVisible", if (bgRunning) true else captureEngine.capturedContentVisible)
-                        put("singleAppMode", if (bgRunning) false else captureEngine.singleAppModeDetected)
-                        put("touchControlEnabled", CarTouchAccessibilityService.isEnabled || bgRunning)
+                        put("capturedContentVisible", if (slot0Bg) true else captureEngine.capturedContentVisible)
+                        put("singleAppMode", if (slot0Bg) false else captureEngine.singleAppModeDetected)
+                        put("touchControlEnabled", CarTouchAccessibilityService.isEnabled || anyBg)
                         put("pinEnabled", settings.pinEnabled)
-                        put("width", if (bgRunning) bgVirtualDisplay.width else captureEngine.captureWidth)
-                        put("height", if (bgRunning) bgVirtualDisplay.height else captureEngine.captureHeight)
+                        put("width", if (slot0Bg) (bgVirtualDisplay.getSlotInfo(0)?.width ?: bgVirtualDisplay.width) else captureEngine.captureWidth)
+                        put("height", if (slot0Bg) (bgVirtualDisplay.getSlotInfo(0)?.height ?: bgVirtualDisplay.height) else captureEngine.captureHeight)
                         put("fps", captureEngine.currentFps)
                         put("clientCount", wsClients.size)
                         put("config", settings.config.toJson())
@@ -439,19 +441,33 @@ class LocalCastServer(
                     val obj = if (body.isNotBlank()) JSONObject(body) else JSONObject()
                     val pkg = obj.optString("packageName", "").trim()
                     val name = obj.optString("name", pkg).trim()
+                    val slotId = obj.optInt("slotId", 0).coerceIn(0, BgVirtualDisplayBridge.MAX_SLOTS - 1)
+                    val prefW = obj.optInt("width", 0)
+                    val prefH = obj.optInt("height", 0)
                     val (ok, msg) = if (pkg.isBlank()) {
                         Pair(false, "请选择要在后台虚拟屏运行的应用")
-                    } else if (bgVirtualDisplay.isRunning) {
-                        bgVirtualDisplay.launchApp(pkg, name)
+                    } else if (bgVirtualDisplay.isSlotRunning(slotId)) {
+                        if (prefW >= 320 && prefH >= 320) {
+                            bgVirtualDisplay.updateSlotViewportHint(slotId, prefW, prefH, obj.optBoolean("fullscreen", false))
+                        }
+                        bgVirtualDisplay.launchAppOnSlot(slotId, pkg, name)
                     } else {
-                        CastRuntime.startBgVirtualDisplay(appContext, pkg, name)
+                        CastRuntime.startBgVirtualDisplay(appContext, pkg, name, slotId, prefW, prefH)
                     }
-                    sendJson(output, 200, JSONObject().put("ok", ok).put("message", msg).put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson()).toString())
+                    sendJson(output, 200, JSONObject().put("ok", ok).put("slotId", slotId).put("message", msg).put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson()).toString())
                 }
 
                 path == "/api/vdisplay/stop" && method == "POST" -> {
-                    CastRuntime.stopBgVirtualDisplay()
-                    sendJson(output, 200, JSONObject().put("ok", true).put("message", "已关闭后台虚拟屏").toString())
+                    val body = readBody(input, headers)
+                    val obj = if (body.isNotBlank()) JSONObject(body) else JSONObject()
+                    val slotId = if (obj.has("slotId")) obj.optInt("slotId", -1) else -1
+                    if (slotId in 0 until BgVirtualDisplayBridge.MAX_SLOTS) {
+                        CastRuntime.stopBgVirtualDisplaySlot(slotId)
+                        sendJson(output, 200, JSONObject().put("ok", true).put("slotId", slotId).put("message", "已关闭流转模块 #${slotId + 1}").put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson()).toString())
+                    } else {
+                        CastRuntime.stopBgVirtualDisplay()
+                        sendJson(output, 200, JSONObject().put("ok", true).put("message", "已关闭全部后台虚拟屏").put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson()).toString())
+                    }
                 }
 
                 path == "/api/dlna/saved" && method == "GET" -> {
@@ -486,7 +502,57 @@ class LocalCastServer(
                 }
 
                 path == "/api/carlink/apps" && method == "GET" -> {
-                    sendJson(output, 200, CarLinkLauncher.scanAppsJson(appContext).toString())
+                    sendJson(output, 200, CarLinkLauncher.scanAppsJson(appContext, settings).toString())
+                }
+
+                path == "/api/apps/installed" && method == "GET" -> {
+                    sendJson(output, 200, CarLinkLauncher.scanAllLaunchableAppsJson(appContext, settings).toString())
+                }
+
+                path == "/api/apps/custom" && method == "POST" -> {
+                    val body = readBody(input, headers)
+                    val obj = if (body.isNotBlank()) JSONObject(body) else JSONObject()
+                    val action = obj.optString("action", "add").lowercase()
+                    when (action) {
+                        "add" -> {
+                            val pkg = obj.optString("packageName", "").trim()
+                            if (pkg.isNotEmpty()) settings.addCustomStreamApp(pkg)
+                        }
+                        "remove" -> {
+                            val pkg = obj.optString("packageName", "").trim()
+                            if (pkg.isNotEmpty()) settings.removeCustomStreamApp(pkg)
+                        }
+                        "set" -> {
+                            val arr = obj.optJSONArray("packages")
+                            val list = mutableListOf<String>()
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val p = arr.optString(i, "").trim()
+                                    if (p.isNotEmpty()) list.add(p)
+                                }
+                            }
+                            settings.setCustomStreamApps(list)
+                        }
+                    }
+                    CastRuntime.notifyAppsChanged()
+                    sendJson(
+                        output,
+                        200,
+                        JSONObject()
+                            .put("ok", true)
+                            .put("apps", CarLinkLauncher.scanAppsJson(appContext, settings))
+                            .toString()
+                    )
+                }
+
+                path == "/api/apps/icon" && method == "GET" -> {
+                    val pkg = queryParams["pkg"]?.trim().orEmpty()
+                    val png = CarLinkLauncher.getAppIconPng(appContext, pkg)
+                    if (png != null) {
+                        sendSimpleResponse(output, 200, "OK", "image/png", png, cacheSeconds = 3600)
+                    } else {
+                        sendSimpleResponse(output, 404, "Not Found", "text/plain", ByteArray(0))
+                    }
                 }
 
                 path == "/api/carlink/inspect" && method == "GET" -> {
@@ -773,32 +839,86 @@ class LocalCastServer(
         onClientCountChanged(wsClients.size)
 
         // Send initial device metadata immediately
-        val bgRunning = bgVirtualDisplay.isRunning
+        val slot0Bg = bgVirtualDisplay.isSlotRunning(0)
+        val anyBg = bgVirtualDisplay.isRunning
         client.sendText(JSONObject().apply {
             put("type", "meta")
             put("phoneName", getPhoneDisplayName())
-            put("mirrorActive", captureEngine.isRunning || bgRunning)
-            put("mirrorMode", if (bgRunning) "bg_virtual" else "screen_mirror")
+            put("mirrorActive", captureEngine.isRunning || slot0Bg)
+            put("mirrorMode", if (slot0Bg) "bg_virtual" else "screen_mirror")
             put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson())
-            put("capturedContentVisible", if (bgRunning) true else captureEngine.capturedContentVisible)
-            put("singleAppMode", if (bgRunning) false else captureEngine.singleAppModeDetected)
-            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled || bgRunning)
-            put("width", if (bgRunning) bgVirtualDisplay.width else captureEngine.captureWidth)
-            put("height", if (bgRunning) bgVirtualDisplay.height else captureEngine.captureHeight)
+            put("capturedContentVisible", if (slot0Bg) true else captureEngine.capturedContentVisible)
+            put("singleAppMode", if (slot0Bg) false else captureEngine.singleAppModeDetected)
+            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled || anyBg)
+            put("width", if (slot0Bg) (bgVirtualDisplay.getSlotInfo(0)?.width ?: bgVirtualDisplay.width) else captureEngine.captureWidth)
+            put("height", if (slot0Bg) (bgVirtualDisplay.getSlotInfo(0)?.height ?: bgVirtualDisplay.height) else captureEngine.captureHeight)
             put("clients", wsClients.size)
             put("config", settings.config.toJson())
             put("dlna", dlnaReceiver.getStatusSnapshot().toJson())
         }.toString())
 
-        // Dedicated frame writer task so we drop stale frames smoothly without blocking reader
+        // Dedicated multiplexed frame writer task (Primary/Slot0 raw JPEG + Secondary Slots 1..3 prefixed with 8-byte CLVD header)
         val writerFuture = clientExecutor?.submit {
-            var lastSentId = -1L
+            var lastPrimaryId = -1L
+            val lastSlotIds = LongArray(BgVirtualDisplayBridge.MAX_SLOTS) { -1L }
             while (running.get() && client.isOpen) {
-                val frame = waitForNextFrame(lastSentId, 1500L)
-                if (frame == null) continue
-                lastSentId = frame.id
-                if (!client.sendBinary(frame.jpeg)) {
-                    break
+                var sentAny = false
+
+                // 1. Primary mirror / Slot 0 frame (raw JPEG for 100% backward compatibility)
+                val primary = captureEngine.latestFrame.get()
+                if (primary != null && primary.id != lastPrimaryId) {
+                    lastPrimaryId = primary.id
+                    if (!client.sendBinary(primary.jpeg)) break
+                    sentAny = true
+                }
+
+                // 2. Secondary VirtualDisplay slots 1..3 (8-byte header: "CLVD" + slotId + reserved3 + JPEG)
+                for (slotId in 1 until BgVirtualDisplayBridge.MAX_SLOTS) {
+                    val sp = bgVirtualDisplay.getLatestSlotFrame(slotId)
+                    if (sp != null && sp.id != lastSlotIds[slotId]) {
+                        lastSlotIds[slotId] = sp.id
+                        val packet = ByteArray(8 + sp.jpeg.size)
+                        packet[0] = 'C'.code.toByte()
+                        packet[1] = 'L'.code.toByte()
+                        packet[2] = 'V'.code.toByte()
+                        packet[3] = 'D'.code.toByte()
+                        packet[4] = (slotId and 0xFF).toByte()
+                        packet[5] = 0
+                        packet[6] = 0
+                        packet[7] = 0
+                        System.arraycopy(sp.jpeg, 0, packet, 8, sp.jpeg.size)
+                        if (!client.sendBinary(packet)) {
+                            client.closeQuietly()
+                            break
+                        }
+                        sentAny = true
+                    }
+                }
+                if (!client.isOpen) break
+
+                if (!sentAny) {
+                    var interrupted = false
+                    synchronized(captureEngine.frameSignal) {
+                        val pAfter = captureEngine.latestFrame.get()
+                        var hasNew = (pAfter != null && pAfter.id != lastPrimaryId)
+                        if (!hasNew) {
+                            for (slotId in 1 until BgVirtualDisplayBridge.MAX_SLOTS) {
+                                val spAfter = bgVirtualDisplay.getLatestSlotFrame(slotId)
+                                if (spAfter != null && spAfter.id != lastSlotIds[slotId]) {
+                                    hasNew = true
+                                    break
+                                }
+                            }
+                        }
+                        if (!hasNew) {
+                            try {
+                                captureEngine.frameSignal.wait(350L)
+                            } catch (_: InterruptedException) {
+                                interrupted = true
+                            }
+                        }
+                    }
+                    if (interrupted) break
                 }
             }
             client.closeQuietly()
@@ -857,12 +977,14 @@ class LocalCastServer(
                 }
 
                 "viewport_size" -> {
+                    val slotId = obj.optInt("slotId", 0).coerceIn(0, BgVirtualDisplayBridge.MAX_SLOTS - 1)
                     val vw = obj.optInt("width", 0)
                     val vh = obj.optInt("height", 0)
-                    if (vw >= 200 && vh >= 200) {
-                        if (bgVirtualDisplay.isRunning) {
-                            bgVirtualDisplay.updateViewportHint(vw, vh)
-                        } else {
+                    val isFs = obj.optBoolean("fullscreen", false)
+                    if (vw >= 180 && vh >= 180) {
+                        if (bgVirtualDisplay.isSlotRunning(slotId)) {
+                            bgVirtualDisplay.updateSlotViewportHint(slotId, vw, vh, isFs)
+                        } else if (slotId == 0) {
                             captureEngine.updateViewportHint(vw, vh)
                         }
                     }
@@ -891,13 +1013,14 @@ class LocalCastServer(
                 }
 
                 "touch_tap" -> {
+                    val slotId = obj.optInt("slotId", 0).coerceIn(0, BgVirtualDisplayBridge.MAX_SLOTS - 1)
                     val x = obj.optDouble("x", -1.0).toFloat()
                     val y = obj.optDouble("y", -1.0).toFloat()
                     val dur = obj.optLong("duration", 55L)
                     if (x in 0f..1f && y in 0f..1f) {
-                        if (bgVirtualDisplay.isRunning) {
-                            bgVirtualDisplay.injectTap(x, y, dur)
-                        } else {
+                        if (bgVirtualDisplay.isSlotRunning(slotId)) {
+                            bgVirtualDisplay.injectTap(x, y, dur, slotId)
+                        } else if (slotId == 0) {
                             val svc = CarTouchAccessibilityService.instance
                             if (svc != null) {
                                 svc.performTap(x, y, dur)
@@ -914,6 +1037,7 @@ class LocalCastServer(
                 }
 
                 "touch_swipe" -> {
+                    val slotId = obj.optInt("slotId", 0).coerceIn(0, BgVirtualDisplayBridge.MAX_SLOTS - 1)
                     val ptsArr = obj.optJSONArray("points")
                     if (ptsArr != null && ptsArr.length() >= 2) {
                         val pts = mutableListOf<Pair<Float, Float>>()
@@ -927,9 +1051,9 @@ class LocalCastServer(
                         }
                         if (pts.size >= 2) {
                             val dur = obj.optLong("duration", 220L)
-                            if (bgVirtualDisplay.isRunning) {
-                                bgVirtualDisplay.injectSwipe(pts, dur)
-                            } else {
+                            if (bgVirtualDisplay.isSlotRunning(slotId)) {
+                                bgVirtualDisplay.injectSwipe(pts, dur, slotId)
+                            } else if (slotId == 0) {
                                 val svc = CarTouchAccessibilityService.instance
                                 if (svc != null) {
                                     svc.performSwipe(pts, dur)
@@ -947,11 +1071,12 @@ class LocalCastServer(
                 }
 
                 "nav_key" -> {
+                    val slotId = obj.optInt("slotId", 0).coerceIn(0, BgVirtualDisplayBridge.MAX_SLOTS - 1)
                     val key = obj.optString("key", "")
                     if (key.isNotEmpty()) {
-                        if (bgVirtualDisplay.isRunning) {
-                            bgVirtualDisplay.injectNavKey(key)
-                        } else {
+                        if (bgVirtualDisplay.isSlotRunning(slotId)) {
+                            bgVirtualDisplay.injectNavKey(key, slotId)
+                        } else if (slotId == 0) {
                             val svc = CarTouchAccessibilityService.instance
                             if (svc != null) {
                                 svc.performNavKey(key)
@@ -968,12 +1093,15 @@ class LocalCastServer(
                 }
 
                 "launch_app" -> {
+                    val slotId = obj.optInt("slotId", 0).coerceIn(0, BgVirtualDisplayBridge.MAX_SLOTS - 1)
                     val pkg = obj.optString("packageName", "").trim()
                     val name = obj.optString("name", pkg).trim()
-                    val inBg = obj.optBoolean("inBackground", bgVirtualDisplay.isRunning)
+                    val inBg = obj.optBoolean("inBackground", bgVirtualDisplay.isSlotRunning(slotId))
+                    val prefW = obj.optInt("width", 0)
+                    val prefH = obj.optInt("height", 0)
                     if (pkg.isNotEmpty()) {
-                        val (ok, msg) = if (inBg && bgVirtualDisplay.isRunning) {
-                            bgVirtualDisplay.launchApp(pkg, name)
+                        val (ok, msg) = if (inBg) {
+                            CastRuntime.startBgVirtualDisplay(appContext, pkg, name, slotId, prefW, prefH)
                         } else {
                             CarLinkLauncher.launchApp(appContext, pkg)
                         }
@@ -981,6 +1109,7 @@ class LocalCastServer(
                             JSONObject()
                                 .put("type", "launch_result")
                                 .put("ok", ok)
+                                .put("slotId", slotId)
                                 .put("message", msg)
                                 .toString()
                         )

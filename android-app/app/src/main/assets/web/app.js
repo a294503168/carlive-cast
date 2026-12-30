@@ -37,6 +37,8 @@
     dlnaSaved: 'carlive_dlna_saved_v1',
     knownPhones: 'carlive_known_phones_v1',
     carLinkMode: 'carlive_carlink_launch_mode',
+    homePlayerHidden: 'carlive_home_player_hidden',
+    homeThreeSlots: 'carlive_home_three_slots',
   };
 
   // ==================== IndexedDB Offline Wallpaper Vault ====================
@@ -141,6 +143,7 @@
     mirrorStatusDot: $('mirrorStatusDot'),
     mirrorStatusText: $('mirrorStatusText'),
     mirrorMetrics: $('mirrorMetrics'),
+    btnMirrorPickApp: $('btnMirrorPickApp'),
     btnMirrorFloatTop: $('btnMirrorFloatTop'),
     btnMirrorMore: $('btnMirrorMore'),
     btnMirrorFullscreenTop: $('btnMirrorFullscreenTop'),
@@ -173,11 +176,24 @@
     standbyStateLabel: $('standbyStateLabel'),
     standbyDeviceName: $('standbyDeviceName'),
     standbyProtocol: $('standbyProtocol'),
+    btnStandbyPickBgApp: $('btnStandbyPickBgApp'),
     btnReconnectMirror: $('btnReconnectMirror'),
     btnPureWallpaperMode: $('btnPureWallpaperMode'),
     btnHideStandby: $('btnHideStandby'),
 
     splitResizer: $('splitResizer'),
+
+    // Modular Homepage Controls & Multi-App Dock
+    homeTopBar: $('homeTopBar'),
+    homeSlotStatusPill: $('homeSlotStatusPill'),
+    btnToggleHomePlayer: $('btnToggleHomePlayer'),
+    homePlayerToggleLabel: $('homePlayerToggleLabel'),
+    btnToggleThirdSlot: $('btnToggleThirdSlot'),
+    homeThirdSlotLabel: $('homeThirdSlotLabel'),
+    btnHomeAddApps: $('btnHomeAddApps'),
+    btnHomeOpenVideo: $('btnHomeOpenVideo'),
+    btnPlayerCornerHide: $('btnPlayerCornerHide'),
+    homeModulesDock: $('homeModulesDock'),
 
     // Stage: Pure Wallpaper vs Dedicated Video
     playerPanel: $('playerPanel'),
@@ -280,6 +296,9 @@
     btnCarLinkModeBg: $('btnCarLinkModeBg'),
     btnCarLinkModeFg: $('btnCarLinkModeFg'),
     btnStopBgVd: $('btnStopBgVd'),
+    btnCarLinkTabCurated: $('btnCarLinkTabCurated'),
+    btnCarLinkTabAll: $('btnCarLinkTabAll'),
+    inputAppSearch: $('inputAppSearch'),
     carLinkAppGrid: $('carLinkAppGrid'),
     btnRefreshCarLink: $('btnRefreshCarLink'),
     btnCloseCarLink: $('btnCloseCarLink'),
@@ -363,10 +382,23 @@
     userExitedFullscreen: false,
     autoFsHintTimer: null,
 
-    // 4 Clean Views controlled SOLELY by Left Rail <-> Bottom-Left Orb
-    layoutMode: 'split', // 'split' | 'mirror-only' | 'video-only' | 'wallpaper-only'
-    prevLayoutBeforeFull: 'split',
-    prevLayoutBeforeStop: 'split',
+    // 5 Clean Views controlled SOLELY by Left Rail <-> Bottom-Left Orb
+    layoutMode: 'home', // 'home' | 'split' | 'mirror-only' | 'video-only' | 'wallpaper-only'
+    prevLayoutBeforeFull: 'home',
+    prevLayoutBeforeStop: 'home',
+    homePlayerHidden: localStorage.getItem(STORAGE_KEYS.homePlayerHidden) === '1',
+    homeThreeSlots: localStorage.getItem(STORAGE_KEYS.homeThreeSlots) === '1',
+    zoomedSlotId: -1, // 1..3 when a secondary homepage module is zoomed fullscreen
+    selectedTargetSlot: 0, // target slot when picking an app in modal
+    carLinkTab: 'curated', // 'curated' | 'all'
+    appSearchQuery: '',
+    installedApps: [],
+    installedAppsLoaded: false,
+    slotStreams: {
+      1: { active: false, width: 0, height: 0, decoding: false, pendingBlob: null, lastVpW: 0, lastVpH: 0, vpTimer: null },
+      2: { active: false, width: 0, height: 0, decoding: false, pendingBlob: null, lastVpW: 0, lastVpH: 0, vpTimer: null },
+      3: { active: false, width: 0, height: 0, decoding: false, pendingBlob: null, lastVpW: 0, lastVpH: 0, vpTimer: null },
+    },
     widthMode: localStorage.getItem(STORAGE_KEYS.widthMode) || 'auto',
     customWidthPx: parseInt(localStorage.getItem(STORAGE_KEYS.mirrorWidth) || '390', 10),
 
@@ -397,7 +429,7 @@
     mirrorConnected: false,
     mirrorActive: false,
     mirrorMode: 'screen_mirror', // 'screen_mirror' | 'bg_virtual'
-    bgVirtualDisplay: { active: false, displayId: -1, activePackage: '', activeAppName: '' },
+    bgVirtualDisplay: { active: false, activeCount: 0, displayId: -1, activePackage: '', activeAppName: '', slots: [] },
     carLinkLaunchMode: localStorage.getItem(STORAGE_KEYS.carLinkMode) || 'bg',
     capturedContentVisible: true,
     mirrorFrozen: false,
@@ -1166,10 +1198,14 @@
   }
 
   function setLayoutMode(mode, keepRailOpen = false) {
-    const valid = ['split', 'mirror-only', 'video-only', 'wallpaper-only'];
-    if (!valid.includes(mode)) mode = 'split';
+    const valid = ['home', 'split', 'mirror-only', 'video-only', 'wallpaper-only'];
+    if (!valid.includes(mode)) mode = 'home';
 
-    if (mode === 'split') state.prevLayoutBeforeFull = 'split';
+    if (state.zoomedSlotId > 0) {
+      setZoomedSlot(-1, true);
+    }
+
+    if (mode === 'home' || mode === 'split') state.prevLayoutBeforeFull = mode;
     if (mode === 'mirror-only' || mode === 'video-only' || mode === 'wallpaper-only') {
       setMirrorFloating(false, true);
     }
@@ -1188,7 +1224,7 @@
     }
 
     state.layoutMode = mode;
-    document.body.classList.remove('layout-split', 'layout-mirror-only', 'layout-video-only', 'layout-wallpaper-only');
+    document.body.classList.remove('layout-home', 'layout-split', 'layout-mirror-only', 'layout-video-only', 'layout-wallpaper-only');
     document.body.classList.add(`layout-${mode}`);
 
     document.querySelectorAll('.rail-btn[data-layout]').forEach((btn) => {
@@ -1201,14 +1237,61 @@
 
     syncStageVisibility();
     syncFullscreenButtons();
+    applyHomeWorkspacePrefs();
 
-    if (mode === 'split') updateMirrorWidth();
-    if (state.mirrorActive && (mode === 'split' || mode === 'mirror-only')) resetMirrorHudTimer();
+    if (mode === 'home' || mode === 'split') updateMirrorWidth();
+    if (state.mirrorActive && (mode === 'home' || mode === 'split' || mode === 'mirror-only')) resetMirrorHudTimer();
 
     requestAnimationFrame(() => {
       layoutMirrorCanvas();
+      layoutAllSecondarySlots();
       resizeWallpaperCanvas();
       scheduleViewportHint(true);
+      scheduleAllActiveSlotHints(true);
+    });
+  }
+
+  function applyHomeWorkspacePrefs() {
+    document.body.classList.toggle('home-player-hidden', !!state.homePlayerHidden);
+    const slot3Active = !!(getBgSlotMeta(3) && getBgSlotMeta(3).active);
+    const showThird = !!state.homeThreeSlots || slot3Active;
+    document.body.classList.toggle('home-three-slots', showThird);
+    const slot3Card = document.querySelector('.slot-module-card[data-slot="3"]');
+    if (slot3Card) slot3Card.classList.toggle('hidden', !showThird);
+
+    if (el.homePlayerToggleLabel) {
+      el.homePlayerToggleLabel.textContent = state.homePlayerHidden ? '显示播放空间' : '隐藏播放空间';
+    }
+    if (el.btnToggleHomePlayer) {
+      el.btnToggleHomePlayer.classList.toggle('active', state.homePlayerHidden);
+    }
+    if (el.homeThirdSlotLabel) {
+      el.homeThirdSlotLabel.textContent = showThird ? '收起第4模块' : '+ 第4模块';
+    }
+    if (el.btnToggleThirdSlot) {
+      el.btnToggleThirdSlot.classList.toggle('active', showThird);
+    }
+  }
+
+  function toggleHomePlayerSpace(forceHidden = null) {
+    state.homePlayerHidden = forceHidden !== null ? !!forceHidden : !state.homePlayerHidden;
+    localStorage.setItem(STORAGE_KEYS.homePlayerHidden, state.homePlayerHidden ? '1' : '0');
+    applyHomeWorkspacePrefs();
+    requestAnimationFrame(() => {
+      layoutAllSecondarySlots();
+      resizeWallpaperCanvas();
+      scheduleAllActiveSlotHints(true);
+    });
+    showToast(state.homePlayerHidden ? '已隐藏首页播放空间，多应用模块已自动放大' : '已恢复显示首页播放空间');
+  }
+
+  function toggleHomeThirdSlot() {
+    state.homeThreeSlots = !state.homeThreeSlots;
+    localStorage.setItem(STORAGE_KEYS.homeThreeSlots, state.homeThreeSlots ? '1' : '0');
+    applyHomeWorkspacePrefs();
+    requestAnimationFrame(() => {
+      layoutAllSecondarySlots();
+      scheduleAllActiveSlotHints(true);
     });
   }
 
@@ -1260,12 +1343,12 @@
   }
 
   function toggleMirrorFullscreen() {
-    if (state.layoutMode === 'mirror-only') setLayoutMode('split');
-    else { setLayoutMode('mirror-only'); showToast('已进入手机镜像全屏'); }
+    if (state.layoutMode === 'mirror-only') setLayoutMode(state.prevLayoutBeforeFull || 'home');
+    else { setLayoutMode('mirror-only'); showToast('已进入高清全屏模式（自动提升虚拟屏分辨率）'); }
   }
 
   function toggleVideoFullscreen() {
-    if (state.layoutMode === 'video-only') setLayoutMode('split');
+    if (state.layoutMode === 'video-only') setLayoutMode(state.prevLayoutBeforeFull || 'home');
     else { setLayoutMode('video-only'); showToast('已进入视频全屏'); }
   }
 
@@ -1339,7 +1422,7 @@
   }
 
   function updateMirrorWidth() {
-    if (state.mirrorFloating || state.layoutMode !== 'split') return;
+    if (state.mirrorFloating || (state.layoutMode !== 'split' && state.layoutMode !== 'home')) return;
     const stageW = el.cockpitStage ? el.cockpitStage.clientWidth : window.innerWidth;
     const vw = stageW > 200 ? stageW : window.innerWidth;
     let px;
@@ -1348,6 +1431,7 @@
     else px = clamp(Math.round((vw * (parseFloat(state.widthMode) || 35)) / 100), 280, Math.round(vw * 0.66));
     document.documentElement.style.setProperty('--mirror-width', `${px}px`);
     layoutMirrorCanvas();
+    layoutAllSecondarySlots();
     resizeWallpaperCanvas();
   }
 
@@ -1381,7 +1465,7 @@
     let dragging = false, pointerId = null;
 
     el.splitResizer.addEventListener('pointerdown', (e) => {
-      if (state.mirrorFloating || state.layoutMode !== 'split') return;
+      if (state.mirrorFloating || (state.layoutMode !== 'split' && state.layoutMode !== 'home')) return;
       dragging = true;
       pointerId = e.pointerId;
       document.body.classList.add('resizing');
@@ -1624,7 +1708,7 @@
     ws.onmessage = (evt) => {
       if (typeof evt.data === 'string') handleServerMessage(evt.data);
       else if (evt.data instanceof Blob) {
-        decodeAndRenderBlob(evt.data);
+        routeIncomingFrameBlob(evt.data);
         if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"ack"}');
       }
     };
@@ -1780,12 +1864,345 @@
       return;
     }
 
+    if (msg.type === 'apps_updated') {
+      loadCarLinkApps();
+      if (state.installedAppsLoaded) loadAllInstalledApps();
+      return;
+    }
+
     if (msg.type === 'playlist_updated') {
       loadStreamsFromServer(); loadPhoneMedia(); loadPhoneWallpapers(); loadSavedDlnaStreams();
     }
   }
 
-  // ==================== Auto Viewport Resolution Sync ====================
+  // ==================== Multi-Slot Binary Frame Demuxer & Canvas Engine (Slots 1..3) ====================
+  function routeIncomingFrameBlob(blob) {
+    if (!blob || blob.size < 16) return;
+    blob.slice(0, 8).arrayBuffer().then((buf) => {
+      const hdr = new Uint8Array(buf);
+      // Secondary slot packet starts with 4-byte ASCII magic "CLVD" (0x43 0x4C 0x56 0x44) + slotId byte
+      if (hdr.length >= 8 && hdr[0] === 0x43 && hdr[1] === 0x4C && hdr[2] === 0x56 && hdr[3] === 0x44) {
+        const slotId = hdr[4];
+        if (slotId >= 1 && slotId <= 3) {
+          decodeAndRenderSlotBlob(slotId, blob.slice(8));
+          return;
+        }
+      }
+      decodeAndRenderBlob(blob);
+    }).catch(() => decodeAndRenderBlob(blob));
+  }
+
+  function decodeAndRenderSlotBlob(slotId, jpegBlob) {
+    const slot = state.slotStreams[slotId];
+    if (!slot) return;
+    if (slot.decoding) { slot.pendingBlob = jpegBlob; return; }
+    slot.decoding = true;
+    const finish = () => {
+      slot.decoding = false;
+      if (slot.pendingBlob) {
+        const next = slot.pendingBlob;
+        slot.pendingBlob = null;
+        decodeAndRenderSlotBlob(slotId, next);
+      }
+    };
+    const draw = (bmp) => {
+      const canvas = document.querySelector(`.slot-canvas[data-slot-canvas="${slotId}"]`);
+      if (!canvas) { if (bmp.close) bmp.close(); return; }
+      const bw = bmp.width, bh = bmp.height;
+      let resized = false;
+      if (canvas.width !== bw || canvas.height !== bh) {
+        canvas.width = bw;
+        canvas.height = bh;
+        slot.width = bw;
+        slot.height = bh;
+        resized = true;
+      }
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (ctx) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(bmp, 0, 0, bw, bh);
+      }
+      if (bmp.close) bmp.close();
+      if (resized) {
+        layoutSecondarySlotCanvas(slotId);
+        const resEl = document.querySelector(`.slot-live-res[data-slot-res="${slotId}"]`);
+        if (resEl) resEl.textContent = `${bw}×${bh}`;
+      }
+      if (!slot.active) {
+        slot.active = true;
+        syncSecondarySlotCardUi(slotId);
+      }
+    };
+    if (typeof createImageBitmap === 'function') {
+      createImageBitmap(jpegBlob).then((bmp) => { draw(bmp); finish(); }).catch(finish);
+    } else {
+      const url = URL.createObjectURL(jpegBlob);
+      const img = new Image();
+      img.onload = () => { draw(img); URL.revokeObjectURL(url); finish(); };
+      img.onerror = () => { URL.revokeObjectURL(url); finish(); };
+      img.src = url;
+    }
+  }
+
+  function layoutSecondarySlotCanvas(slotId) {
+    const vp = document.querySelector(`.slot-live-viewport[data-slot-viewport="${slotId}"]`);
+    const canvas = document.querySelector(`.slot-canvas[data-slot-canvas="${slotId}"]`);
+    if (!vp || !canvas) return;
+    const vw = vp.clientWidth, vh = vp.clientHeight;
+    const cw = canvas.width, ch = canvas.height;
+    if (vw <= 0 || vh <= 0 || cw <= 0 || ch <= 0) return;
+    const scale = Math.min(vw / cw, vh / ch);
+    canvas.style.width = `${Math.max(1, Math.round(cw * scale))}px`;
+    canvas.style.height = `${Math.max(1, Math.round(ch * scale))}px`;
+  }
+
+  function layoutAllSecondarySlots() {
+    [1, 2, 3].forEach((sid) => layoutSecondarySlotCanvas(sid));
+  }
+
+  function getBgSlotMeta(slotId) {
+    const vd = state.bgVirtualDisplay || {};
+    const list = Array.isArray(vd.slots) ? vd.slots : [];
+    return list.find((s) => Number(s.slotId) === Number(slotId)) || null;
+  }
+
+  function syncSecondarySlotCardUi(slotId) {
+    const card = document.querySelector(`.slot-module-card[data-slot="${slotId}"]`);
+    if (!card) return;
+    const meta = getBgSlotMeta(slotId);
+    const isLive = !!(meta && meta.active);
+    const slotState = state.slotStreams[slotId];
+    if (slotState) slotState.active = isLive;
+
+    card.classList.toggle('is-live', isLive);
+    const idleView = card.querySelector('.slot-idle-view');
+    const liveView = card.querySelector('.slot-live-view');
+    if (idleView) idleView.classList.toggle('hidden', isLive);
+    if (liveView) liveView.classList.toggle('hidden', !isLive);
+
+    const nameEl = card.querySelector(`.slot-live-name[data-slot-name="${slotId}"]`);
+    const resEl = card.querySelector(`.slot-live-res[data-slot-res="${slotId}"]`);
+    if (nameEl) nameEl.textContent = (meta && meta.activeAppName) || `流转模块 ${slotId + 1}`;
+    if (resEl && meta && meta.width > 0 && meta.height > 0) {
+      resEl.textContent = `${meta.width}×${meta.height}`;
+    }
+
+    if (!isLive && state.zoomedSlotId === slotId) {
+      setZoomedSlot(-1, true);
+    }
+    if (isLive) {
+      requestAnimationFrame(() => {
+        layoutSecondarySlotCanvas(slotId);
+        scheduleSlotViewportHint(slotId, false);
+      });
+    }
+  }
+
+  function setZoomedSlot(slotId, silent = false) {
+    const prev = state.zoomedSlotId;
+    state.zoomedSlotId = slotId;
+    [1, 2, 3].forEach((sid) => {
+      const card = document.querySelector(`.slot-module-card[data-slot="${sid}"]`);
+      if (!card) return;
+      const zoomed = sid === slotId;
+      card.classList.toggle('is-zoomed', zoomed);
+      const btn = card.querySelector('.slot-zoom-btn');
+      if (btn) {
+        btn.textContent = zoomed ? '⤢' : '⛶';
+        btn.title = zoomed ? '退出全屏返回首页模块' : '全屏放大此应用（自动切高清分辨率）';
+      }
+    });
+    document.body.classList.toggle('slot-zoomed', slotId > 0);
+    requestAnimationFrame(() => {
+      layoutAllSecondarySlots();
+      if (slotId > 0) {
+        scheduleSlotViewportHint(slotId, true);
+        if (!silent) showToast(`已全屏放大模块 ${slotId + 1}（高清分辨率同步中）`);
+      } else if (prev > 0) {
+        scheduleSlotViewportHint(prev, true);
+      }
+    });
+  }
+
+  function toggleZoomSlot(slotId) {
+    if (state.zoomedSlotId === slotId) setZoomedSlot(-1);
+    else setZoomedSlot(slotId);
+  }
+
+  function computeSlotTargetPhysSize(vw, vh, isFullscreen) {
+    const dpr = clamp(window.devicePixelRatio || 1, 1, 2);
+    let physW = Math.round(vw * dpr);
+    let physH = Math.round(vh * dpr);
+    // Boost fullscreen Auto resolution to >= 1920px long side so 1080p/2K car screens with DPR=1 stay razor-sharp!
+    if (isFullscreen && state.config.maxSide === 0) {
+      const longSide = Math.max(physW, physH);
+      if (longSide > 0 && longSide < 1920) {
+        const boost = 1920 / longSide;
+        physW = Math.round(physW * boost);
+        physH = Math.round(physH * boost);
+      }
+    }
+    return { physW, physH };
+  }
+
+  function scheduleSlotViewportHint(slotId, immediate = false) {
+    const meta = getBgSlotMeta(slotId);
+    const slot = state.slotStreams[slotId];
+    if (!meta || !meta.active || !slot) return;
+    clearTimeout(slot.vpTimer);
+    const sendNow = () => {
+      if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+      const vp = document.querySelector(`.slot-live-viewport[data-slot-viewport="${slotId}"]`);
+      if (!vp) return;
+      const vw = vp.clientWidth, vh = vp.clientHeight;
+      if (vw < 120 || vh < 120) return;
+      const isFs = state.zoomedSlotId === slotId;
+      const { physW, physH } = computeSlotTargetPhysSize(vw, vh, isFs);
+      if (!immediate && Math.abs(physW - slot.lastVpW) < 28 && Math.abs(physH - slot.lastVpH) < 28) return;
+      slot.lastVpW = physW;
+      slot.lastVpH = physH;
+      sendWsCommand({ type: 'viewport_size', slotId, width: physW, height: physH, fullscreen: isFs });
+    };
+    if (immediate) sendNow();
+    else slot.vpTimer = setTimeout(sendNow, 340);
+  }
+
+  function scheduleAllActiveSlotHints(immediate = false) {
+    [1, 2, 3].forEach((sid) => scheduleSlotViewportHint(sid, immediate));
+  }
+
+  function setupSecondarySlotsInteraction() {
+    [1, 2, 3].forEach((slotId) => {
+      const vp = document.querySelector(`.slot-live-viewport[data-slot-viewport="${slotId}"]`);
+      const canvas = document.querySelector(`.slot-canvas[data-slot-canvas="${slotId}"]`);
+      const rippleLayer = document.querySelector(`.slot-ripple-layer[data-slot-ripple="${slotId}"]`);
+      if (!vp || !canvas) return;
+
+      let activePid = null, downTime = 0, startX = 0, startY = 0, points = [];
+
+      const mapPoint = (cx, cy) => {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        const u = (cx - rect.left) / rect.width;
+        const v = (cy - rect.top) / rect.height;
+        if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+        return { x: clamp(u, 0, 1), y: clamp(v, 0, 1) };
+      };
+
+      const spawnRipple = (cx, cy) => {
+        if (!rippleLayer) return;
+        const rect = vp.getBoundingClientRect();
+        const dot = document.createElement('div');
+        dot.className = 'touch-ripple';
+        dot.style.left = `${cx - rect.left}px`;
+        dot.style.top = `${cy - rect.top}px`;
+        rippleLayer.appendChild(dot);
+        setTimeout(() => dot.remove(), 420);
+      };
+
+      vp.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        const norm = mapPoint(e.clientX, e.clientY);
+        if (!norm) return;
+        activePid = e.pointerId;
+        downTime = performance.now();
+        startX = e.clientX;
+        startY = e.clientY;
+        points = [norm];
+        spawnRipple(e.clientX, e.clientY);
+        try { vp.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+
+      vp.addEventListener('pointermove', (e) => {
+        if (activePid === null || e.pointerId !== activePid) return;
+        const norm = mapPoint(e.clientX, e.clientY);
+        if (!norm) return;
+        const last = points[points.length - 1];
+        if (!last || Math.hypot(norm.x - last.x, norm.y - last.y) >= 0.012) {
+          if (points.length < 36) points.push(norm);
+        }
+      });
+
+      const onUp = (e) => {
+        if (activePid === null || e.pointerId !== activePid) return;
+        activePid = null;
+        const endNorm = mapPoint(e.clientX, e.clientY);
+        if (endNorm) points.push(endNorm);
+        const elapsed = Math.max(40, Math.round(performance.now() - downTime));
+        const dist = Math.hypot(e.clientX - startX, e.clientY - startY);
+        if (dist < 10 || points.length < 2) {
+          const pt = points[0];
+          sendWsCommand({
+            type: 'touch_tap',
+            slotId,
+            x: Number(pt.x.toFixed(4)),
+            y: Number(pt.y.toFixed(4)),
+            duration: elapsed >= 380 ? Math.min(1200, elapsed) : 55,
+          });
+        } else {
+          sendWsCommand({
+            type: 'touch_swipe',
+            slotId,
+            points: points.map((p) => ({ x: Number(p.x.toFixed(4)), y: Number(p.y.toFixed(4)) })),
+            duration: clamp(elapsed, 80, 1200),
+          });
+          spawnRipple(e.clientX, e.clientY);
+        }
+        points = [];
+      };
+
+      vp.addEventListener('pointerup', onUp);
+      vp.addEventListener('pointercancel', onUp);
+    });
+
+    // Slot Card Action Buttons
+    document.querySelectorAll('.slot-open-picker-btn, .slot-switch-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sid = parseInt(btn.dataset.slot, 10) || 1;
+        openCarLinkModal(sid, btn.classList.contains('slot-open-picker-btn') ? 'curated' : 'curated');
+      });
+    });
+
+    document.querySelectorAll('.slot-back-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sid = parseInt(btn.dataset.slot, 10) || 1;
+        sendWsCommand({ type: 'nav_key', slotId: sid, key: 'back' });
+      });
+    });
+
+    document.querySelectorAll('.slot-zoom-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sid = parseInt(btn.dataset.slot, 10) || 1;
+        toggleZoomSlot(sid);
+      });
+    });
+
+    document.querySelectorAll('.slot-stop-btn').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const sid = parseInt(btn.dataset.slot, 10) || 1;
+        try {
+          const resp = await authFetch(apiUrl('/api/vdisplay/stop'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ slotId: sid }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (data.bgVirtualDisplay) {
+            state.bgVirtualDisplay = data.bgVirtualDisplay;
+            updateBgVirtualDisplayUi();
+          }
+          showToast(`已停止流转模块 ${sid + 1}`);
+        } catch (_) {}
+      });
+    });
+  }
+
+  // ==================== Auto Viewport Resolution Sync (Slot 0 High-Res Fix!) ====================
   function scheduleViewportHint(immediate = false) {
     if (state.layoutMode === 'video-only' || state.layoutMode === 'wallpaper-only') return;
     clearTimeout(state.viewportReportTimer);
@@ -1793,16 +2210,17 @@
       if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
       const vw = el.mirrorViewport.clientWidth, vh = el.mirrorViewport.clientHeight;
       if (vw < 120 || vh < 120) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rotated = state.mirrorRotation % 180 !== 0;
-      const physW = Math.round((rotated ? vh : vw) * dpr);
-      const physH = Math.round((rotated ? vw : vh) * dpr);
+      const rawW = rotated ? vh : vw;
+      const rawH = rotated ? vw : vh;
+      const isFs = state.layoutMode === 'mirror-only';
+      const { physW, physH } = computeSlotTargetPhysSize(rawW, rawH, isFs);
       if (!immediate && Math.abs(physW - state.lastReportedVpW) < 20 && Math.abs(physH - state.lastReportedVpH) < 20) return;
       state.lastReportedVpW = physW; state.lastReportedVpH = physH;
-      sendWsCommand({ type: 'viewport_size', width: physW, height: physH });
+      sendWsCommand({ type: 'viewport_size', slotId: 0, width: physW, height: physH, fullscreen: isFs });
     };
     if (immediate) sendNow();
-    else state.viewportReportTimer = setTimeout(sendNow, 380);
+    else state.viewportReportTimer = setTimeout(sendNow, 320);
   }
 
   // ==================== Offline Standby & Auto-Hide Disconnect UI ====================
@@ -1855,7 +2273,8 @@
     state.lastDisconnectOffline = isOffline;
     if (reasonChanged) state.disconnectDismissed = false;
 
-    if (state.autoWallpaperOnStop && state.hadLiveFrame && state.layoutMode !== 'wallpaper-only' && state.layoutMode !== 'video-only') {
+    // Never auto-collapse the restored modular homepage away from the user!
+    if (state.autoWallpaperOnStop && state.hadLiveFrame && state.layoutMode === 'split') {
       state.prevLayoutBeforeStop = state.layoutMode;
       state.autoCollapsedByStop = true;
       setLayoutMode(state.playerMode === 'video' ? 'video-only' : 'wallpaper-only');
@@ -1990,12 +2409,21 @@
   function updateBgVirtualDisplayUi() {
     const vd = state.bgVirtualDisplay || {};
     const active = !!vd.active;
+    const activeCount = Number(vd.activeCount || (Array.isArray(vd.slots) ? vd.slots.filter((s) => s.active).length : (active ? 1 : 0)));
+    const maxSlots = Number(vd.maxSlots || 4);
+
+    if (el.homeSlotStatusPill) {
+      el.homeSlotStatusPill.textContent = activeCount > 0
+        ? `并发流转中 · ${activeCount}/${maxSlots} 屏`
+        : (vd.shizukuGranted ? `Shizuku 已就绪 · 0/${maxSlots} 屏` : '并发流转 · 待授权 Shizuku');
+    }
+
     if (el.bgVdStatusChip) {
       el.bgVdStatusChip.classList.toggle('active', active || !!vd.shizukuGranted);
-      if (active) {
-        el.bgVdStatusChip.textContent = `Shizuku 虚拟屏 #${vd.displayId} 运行中 · ${vd.activeAppName || '独立运行'}`;
+      if (activeCount > 0) {
+        el.bgVdStatusChip.textContent = `并发运行 ${activeCount}/${maxSlots} 屏 · 主屏 ${vd.activeAppName || '独立运行'}`;
       } else if (vd.shizukuGranted) {
-        el.bgVdStatusChip.textContent = 'Shizuku 已就绪 · 点下方应用即可后台流转';
+        el.bgVdStatusChip.textContent = 'Shizuku 已就绪 · 可同时流转最多 4 个应用到首页模块';
       } else if (vd.shizukuRunning) {
         el.bgVdStatusChip.textContent = '请在手机 App 点「点此授权Shizuku」';
       } else {
@@ -2005,15 +2433,41 @@
     if (el.btnStopBgVd) el.btnStopBgVd.classList.toggle('hidden', !active);
     if (el.btnCarLinkModeBg) el.btnCarLinkModeBg.classList.toggle('primary', state.carLinkLaunchMode === 'bg');
     if (el.btnCarLinkModeFg) el.btnCarLinkModeFg.classList.toggle('primary', state.carLinkLaunchMode === 'fg');
+
+    document.querySelectorAll('.slot-target-btn').forEach((btn) => {
+      const sid = parseInt(btn.dataset.targetSlot, 10);
+      const slotMeta = getBgSlotMeta(sid);
+      btn.classList.toggle('primary', state.selectedTargetSlot === sid);
+      const baseLabel = sid === 0 ? '模块1(左)' : `模块${sid + 1}`;
+      btn.textContent = slotMeta && slotMeta.active && slotMeta.activeAppName
+        ? `${baseLabel}·${slotMeta.activeAppName.slice(0, 4)}`
+        : baseLabel;
+    });
+
+    [1, 2, 3].forEach((sid) => syncSecondarySlotCardUi(sid));
+    applyHomeWorkspacePrefs();
   }
 
-  function openCarLinkModal() {
+  function openCarLinkModal(targetSlot = null, initialTab = 'curated') {
+    if (typeof targetSlot === 'number' && targetSlot >= 0 && targetSlot <= 3) {
+      state.selectedTargetSlot = targetSlot;
+    }
+    state.carLinkTab = initialTab === 'all' ? 'all' : 'curated';
     shrinkMasterRailToOrb();
     closeWallpaperRightPanel();
     closeMirrorMoreMenu();
+    syncCarLinkTabUi();
     updateBgVirtualDisplayUi();
     el.carLinkModal.classList.remove('hidden');
     loadCarLinkApps();
+    if (state.carLinkTab === 'all') {
+      loadAllInstalledApps();
+    }
+  }
+
+  function syncCarLinkTabUi() {
+    if (el.btnCarLinkTabCurated) el.btnCarLinkTabCurated.classList.toggle('active', state.carLinkTab === 'curated');
+    if (el.btnCarLinkTabAll) el.btnCarLinkTabAll.classList.toggle('active', state.carLinkTab === 'all');
   }
 
   async function loadCarLinkApps() {
@@ -2024,49 +2478,186 @@
       state.carLinkApps = Array.isArray(list) ? list : [];
     } catch (_) { state.carLinkApps = []; }
     renderCarLinkApps();
+    renderHomepageSlotQuickGrids();
+  }
+
+  async function loadAllInstalledApps() {
+    if (el.carLinkAppGrid && state.carLinkTab === 'all' && !state.installedAppsLoaded) {
+      el.carLinkAppGrid.innerHTML = '<div class="empty-hint">正在读取手机全部已装应用…</div>';
+    }
+    try {
+      const resp = await authFetch(apiUrl('/api/apps/installed'));
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const list = await resp.json();
+      state.installedApps = Array.isArray(list) ? list : [];
+      state.installedAppsLoaded = true;
+    } catch (_) {
+      state.installedApps = [];
+    }
+    renderCarLinkApps();
+  }
+
+  async function togglePinCustomApp(packageName, currentlyPinned, appName) {
+    try {
+      const resp = await authFetch(apiUrl('/api/apps/custom'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: currentlyPinned ? 'remove' : 'add', packageName }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (data.ok) {
+        if (Array.isArray(data.apps)) state.carLinkApps = data.apps;
+        state.installedApps.forEach((a) => {
+          if (a.packageName === packageName) a.pinned = !currentlyPinned;
+        });
+        renderCarLinkApps();
+        renderHomepageSlotQuickGrids();
+        showToast(currentlyPinned ? `已移除流转应用「${appName}」` : `已添加「${appName}」到首页可流转列表`);
+      }
+    } catch (_) {
+      showToast('更新应用列表失败，请检查局域网连接');
+    }
+  }
+
+  function renderAppIconHtml(app, imgClass = '') {
+    const fallback = escapeHtml(app.iconText || '应');
+    if (app.installed && app.iconUrl) {
+      const src = apiUrl(app.iconUrl + (state.authToken ? `&token=${encodeURIComponent(state.authToken)}` : ''));
+      return `<img class="${imgClass}" src="${escapeHtml(src)}" alt="" loading="lazy" onerror="this.remove()" /><span>${fallback}</span>`;
+    }
+    return `<span>${fallback}</span>`;
+  }
+
+  function renderHomepageSlotQuickGrids() {
+    const installed = state.carLinkApps.filter((a) => a.installed && a.id !== 'carwith');
+    [1, 2, 3].forEach((sid) => {
+      const grid = document.querySelector(`.slot-quick-grid[data-slot-grid="${sid}"]`);
+      if (!grid) return;
+      if (!installed.length) {
+        grid.innerHTML = '<div class="empty-hint compact-hint">点右上角「+ 选全部App」或顶部「+ 添加App」添加手机应用</div>';
+        return;
+      }
+      grid.innerHTML = installed.slice(0, 18).map((app) => {
+        const iconUrl = app.iconUrl ? apiUrl(app.iconUrl + (state.authToken ? `&token=${encodeURIComponent(state.authToken)}` : '')) : '';
+        return `
+        <button class="slot-app-chip" data-slot="${sid}" data-pkg="${escapeHtml(app.packageName)}" data-name="${escapeHtml(app.name)}" title="在模块 ${sid + 1} 后台流转 ${escapeHtml(app.name)}">
+          <span class="slot-app-icon-wrap" style="background:${escapeHtml(app.accentHex || '#3b82f6')}">
+            ${iconUrl ? `<img class="slot-app-icon-img" src="${escapeHtml(iconUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />` : escapeHtml(app.iconText || '应')}
+          </span>
+          <span class="slot-app-label">${app.pinned ? '★ ' : ''}${escapeHtml(app.name)}</span>
+        </button>`;
+      }).join('');
+
+      grid.querySelectorAll('.slot-app-chip').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          launchPhoneApp(btn.dataset.pkg, btn.dataset.name, sid, true);
+        });
+      });
+    });
   }
 
   function renderCarLinkApps() {
-    if (!state.carLinkApps.length) {
-      el.carLinkAppGrid.innerHTML = '<div class="empty-hint">未读取到手机车联应用列表，请确认手机端 App 处于运行状态。</div>';
+    const source = state.carLinkTab === 'all' ? state.installedApps : state.carLinkApps;
+    const q = (state.appSearchQuery || '').trim().toLowerCase();
+    const filtered = q
+      ? source.filter((a) => (a.name || '').toLowerCase().includes(q) || (a.packageName || '').toLowerCase().includes(q))
+      : source;
+
+    if (!filtered.length) {
+      el.carLinkAppGrid.innerHTML = state.carLinkTab === 'all'
+        ? '<div class="empty-hint">未匹配到手机应用，可清空搜索词或点右上角「刷新应用」。</div>'
+        : '<div class="empty-hint">未读取到可流转应用，请点上方「+ 手机全部应用」添加任意手机 App。</div>';
       return;
     }
-    el.carLinkAppGrid.innerHTML = state.carLinkApps.map((app) => {
-      const tag = app.installed ? (app.subtitle || '已安装') : '未安装';
+
+    el.carLinkAppGrid.innerHTML = filtered.map((app) => {
+      const tag = app.pinned ? '★ 已添加流转' : (app.installed ? (app.subtitle || '已安装') : '未安装');
+      const iconUrl = app.installed && app.iconUrl
+        ? apiUrl(app.iconUrl + (state.authToken ? `&token=${encodeURIComponent(state.authToken)}` : ''))
+        : '';
+      const pinBtn = app.installed && app.id !== 'carwith'
+        ? `<button type="button" class="carlink-pin-btn ${app.pinned ? 'pinned' : ''}" data-pkg="${escapeHtml(app.packageName)}" data-pinned="${app.pinned ? '1' : '0'}" data-name="${escapeHtml(app.name)}" title="${app.pinned ? '从流转列表移除' : '添加到首页流转列表'}">${app.pinned ? '★' : '+添'}</button>`
+        : '';
       return `
       <div class="carlink-app-tile ${app.installed ? '' : 'not-installed'}"
            data-pkg="${escapeHtml(app.packageName)}" data-name="${escapeHtml(app.name)}" data-installed="${app.installed ? '1' : '0'}">
-        <div class="carlink-icon" style="background:${escapeHtml(app.accentHex || '#3b82f6')}">${escapeHtml(app.iconText || '车')}</div>
+        ${pinBtn}
+        <div class="carlink-icon" style="background:${escapeHtml(app.accentHex || '#3b82f6')}">
+          ${iconUrl ? `<img src="${escapeHtml(iconUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />` : escapeHtml(app.iconText || '车')}
+        </div>
         <div class="carlink-app-name">${escapeHtml(app.name)}</div>
         <div class="carlink-app-tag">${escapeHtml(tag)}</div>
       </div>`;
     }).join('');
 
+    el.carLinkAppGrid.querySelectorAll('.carlink-pin-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        togglePinCustomApp(btn.dataset.pkg, btn.dataset.pinned === '1', btn.dataset.name);
+      });
+    });
+
     el.carLinkAppGrid.querySelectorAll('.carlink-app-tile').forEach((tile) => {
       tile.addEventListener('click', () => {
         if (tile.dataset.installed !== '1') { showToast(`手机尚未安装「${tile.dataset.name}」`); return; }
-        launchPhoneApp(tile.dataset.pkg, tile.dataset.name);
+        launchPhoneApp(tile.dataset.pkg, tile.dataset.name, state.selectedTargetSlot, null);
       });
     });
   }
 
-  async function launchPhoneApp(packageName, name) {
+  async function launchPhoneApp(packageName, name, targetSlot = 0, forceBg = null) {
     el.carLinkModal.classList.add('hidden');
-    const useBg = state.carLinkLaunchMode === 'bg' && packageName !== 'com.miui.carlink';
+    const slotId = clamp(Number(targetSlot) || 0, 0, 3);
+    const useBg = forceBg !== null
+      ? !!forceBg
+      : (state.carLinkLaunchMode === 'bg' && packageName !== 'com.miui.carlink');
+
     if (useBg) {
-      showToast(`正在后台虚拟屏启动「${name}」（手机锁屏/切微信不冻结）…`);
+      // Compute crisp target dimensions of the destination module right before launch!
+      let prefW = 0, prefH = 0, isFs = false;
+      if (slotId === 0) {
+        const vw = el.mirrorViewport ? el.mirrorViewport.clientWidth : 0;
+        const vh = el.mirrorViewport ? el.mirrorViewport.clientHeight : 0;
+        isFs = state.layoutMode === 'mirror-only';
+        if (vw >= 120 && vh >= 120) {
+          const sz = computeSlotTargetPhysSize(vw, vh, isFs);
+          prefW = sz.physW; prefH = sz.physH;
+        }
+      } else {
+        if (slotId === 3 && !state.homeThreeSlots) {
+          state.homeThreeSlots = true;
+          localStorage.setItem(STORAGE_KEYS.homeThreeSlots, '1');
+          applyHomeWorkspacePrefs();
+        }
+        const card = document.querySelector(`.slot-module-card[data-slot="${slotId}"]`);
+        if (card) {
+          const rect = card.getBoundingClientRect();
+          if (rect.width >= 120 && rect.height >= 120) {
+            const sz = computeSlotTargetPhysSize(rect.width, rect.height, state.zoomedSlotId === slotId);
+            prefW = sz.physW; prefH = sz.physH;
+          }
+        }
+      }
+
+      showToast(`正在模块 ${slotId + 1} 后台流转「${name}」（高清独立虚拟屏）…`);
       try {
         const resp = await authFetch(apiUrl('/api/vdisplay/launch'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ packageName, name }),
+          body: JSON.stringify({ packageName, name, slotId, width: prefW, height: prefH, fullscreen: isFs }),
         });
         const data = await resp.json();
         if (data.bgVirtualDisplay) {
           state.bgVirtualDisplay = data.bgVirtualDisplay;
           updateBgVirtualDisplayUi();
         }
-        if (data.message) showToast(data.message, 3800);
+        if (data.message) showToast(data.message, 3400);
+        if (slotId === 0) {
+          scheduleViewportHint(true);
+        } else {
+          if (state.layoutMode !== 'home') setLayoutMode('home', false);
+          requestAnimationFrame(() => scheduleSlotViewportHint(slotId, true));
+        }
         return;
       } catch (_) {
         showToast('后台虚拟屏指令发送失败，请检查局域网连接');
@@ -2075,7 +2666,7 @@
     }
 
     showToast(`正在手机端启动「${name}」…`);
-    if (sendWsCommand({ type: 'launch_app', packageName, name, inBackground: false })) return;
+    if (sendWsCommand({ type: 'launch_app', slotId: 0, packageName, name, inBackground: false })) return;
     try {
       const resp = await authFetch(apiUrl('/api/carlink/launch'), {
         method: 'POST',
@@ -3148,7 +3739,19 @@
       btn.addEventListener('click', () => setLayoutMode(btn.dataset.layout, false));
     });
 
-    el.btnRailCarLink.addEventListener('click', openCarLinkModal);
+    el.btnRailCarLink.addEventListener('click', () => openCarLinkModal(0, 'curated'));
+    if (el.btnMirrorPickApp) el.btnMirrorPickApp.addEventListener('click', () => openCarLinkModal(0, 'curated'));
+    if (el.btnStandbyPickBgApp) el.btnStandbyPickBgApp.addEventListener('click', () => openCarLinkModal(0, 'curated'));
+    if (el.btnToggleHomePlayer) el.btnToggleHomePlayer.addEventListener('click', () => toggleHomePlayerSpace());
+    if (el.btnPlayerCornerHide) el.btnPlayerCornerHide.addEventListener('click', (e) => { e.stopPropagation(); toggleHomePlayerSpace(true); });
+    if (el.btnToggleThirdSlot) el.btnToggleThirdSlot.addEventListener('click', toggleHomeThirdSlot);
+    if (el.btnHomeAddApps) el.btnHomeAddApps.addEventListener('click', () => openCarLinkModal(state.selectedTargetSlot, 'all'));
+    if (el.btnHomeOpenVideo) {
+      el.btnHomeOpenVideo.addEventListener('click', () => {
+        if (state.homePlayerHidden) toggleHomePlayerSpace(false);
+        openPlaylistDrawer('dlna');
+      });
+    }
     const toggleTheme = () => { applyTheme(state.theme === 'dark' ? 'light' : 'dark'); resetRailShrinkTimer(); };
     el.btnRailTheme.addEventListener('click', toggleTheme);
     el.btnWpThemeToggle.addEventListener('click', toggleTheme);
@@ -3169,10 +3772,41 @@
     document.addEventListener('webkitfullscreenchange', syncFullscreenButtons);
 
     // CarLink, Background VirtualDisplay & Phone Music Modal
-    el.btnCarLinkApps.addEventListener('click', openCarLinkModal);
+    el.btnCarLinkApps.addEventListener('click', () => openCarLinkModal(0, 'curated'));
     el.btnCloseCarLink.addEventListener('click', () => el.carLinkModal.classList.add('hidden'));
     el.carLinkModal.addEventListener('click', (e) => { if (e.target === el.carLinkModal) el.carLinkModal.classList.add('hidden'); });
-    el.btnRefreshCarLink.addEventListener('click', () => loadCarLinkApps().then(() => showToast('已重新扫描手机车联应用')));
+    el.btnRefreshCarLink.addEventListener('click', () => {
+      const p = state.carLinkTab === 'all' ? loadAllInstalledApps() : loadCarLinkApps();
+      p.then(() => showToast('已重新扫描手机应用'));
+    });
+    document.querySelectorAll('.slot-target-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.selectedTargetSlot = parseInt(btn.dataset.targetSlot, 10) || 0;
+        state.carLinkLaunchMode = 'bg';
+        localStorage.setItem(STORAGE_KEYS.carLinkMode, 'bg');
+        updateBgVirtualDisplayUi();
+      });
+    });
+    if (el.btnCarLinkTabCurated) {
+      el.btnCarLinkTabCurated.addEventListener('click', () => {
+        state.carLinkTab = 'curated';
+        syncCarLinkTabUi();
+        renderCarLinkApps();
+      });
+    }
+    if (el.btnCarLinkTabAll) {
+      el.btnCarLinkTabAll.addEventListener('click', () => {
+        state.carLinkTab = 'all';
+        syncCarLinkTabUi();
+        loadAllInstalledApps();
+      });
+    }
+    if (el.inputAppSearch) {
+      el.inputAppSearch.addEventListener('input', () => {
+        state.appSearchQuery = el.inputAppSearch.value || '';
+        renderCarLinkApps();
+      });
+    }
     el.btnCarLinkModeBg.addEventListener('click', () => {
       state.carLinkLaunchMode = 'bg';
       localStorage.setItem(STORAGE_KEYS.carLinkMode, 'bg');
@@ -3187,10 +3821,11 @@
     });
     el.btnStopBgVd.addEventListener('click', async () => {
       try {
-        await authFetch(apiUrl('/api/vdisplay/stop'), { method: 'POST' });
-        state.bgVirtualDisplay = { active: false, displayId: -1, activePackage: '', activeAppName: '' };
+        const resp = await authFetch(apiUrl('/api/vdisplay/stop'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const data = await resp.json().catch(() => ({}));
+        state.bgVirtualDisplay = data.bgVirtualDisplay || { active: false, activeCount: 0, displayId: -1, activePackage: '', activeAppName: '', slots: [] };
         updateBgVirtualDisplayUi();
-        showToast('已销毁后台虚拟屏');
+        showToast('已销毁全部后台虚拟屏');
       } catch (_) {}
     });
     el.btnPhoneMusicPrev.addEventListener('click', () => { sendPhoneMediaAction('prev'); showToast('手机音乐：上一曲'); });
@@ -3523,10 +4158,17 @@
       localStorage.setItem(STORAGE_KEYS.disconnectMode, state.disconnectMode); applyDisconnectPromptUi();
     });
 
-    window.addEventListener('resize', () => { updateMirrorWidth(); layoutMirrorCanvas(); resizeWallpaperCanvas(); scheduleViewportHint(false); });
+    window.addEventListener('resize', () => {
+      updateMirrorWidth(); layoutMirrorCanvas(); layoutAllSecondarySlots(); resizeWallpaperCanvas();
+      scheduleViewportHint(false); scheduleAllActiveSlotHints(false);
+    });
     if (typeof ResizeObserver === 'function') {
-      const ro = new ResizeObserver(() => { layoutMirrorCanvas(); resizeWallpaperCanvas(); scheduleViewportHint(false); });
+      const ro = new ResizeObserver(() => {
+        layoutMirrorCanvas(); layoutAllSecondarySlots(); resizeWallpaperCanvas();
+        scheduleViewportHint(false); scheduleAllActiveSlotHints(false);
+      });
       ro.observe(el.mirrorViewport); ro.observe(el.playerViewport);
+      document.querySelectorAll('.slot-live-viewport').forEach((vp) => ro.observe(vp));
     }
 
     window.addEventListener('keydown', (e) => {
@@ -3543,11 +4185,15 @@
       }
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
       if (e.key === 'f' || e.key === 'F') togglePageFullscreen();
+      if (e.key === '0') setLayoutMode('home');
       if (e.key === '1') setLayoutMode('split');
       if (e.key === '2') setLayoutMode('mirror-only');
       if (e.key === '3') setLayoutMode('video-only');
       if (e.key === '4') setLayoutMode('wallpaper-only');
-      if (e.key === 'Escape') { closeWallpaperRightPanel(); closeMirrorMoreMenu(); closePlaylistDrawer(true); el.carLinkModal.classList.add('hidden'); el.saveDlnaModal.classList.add('hidden'); }
+      if (e.key === 'Escape') {
+        if (state.zoomedSlotId > 0) setZoomedSlot(-1);
+        closeWallpaperRightPanel(); closeMirrorMoreMenu(); closePlaylistDrawer(true); el.carLinkModal.classList.add('hidden'); el.saveDlnaModal.classList.add('hidden');
+      }
       if (e.key === ' ' && state.playerMode === 'video') { e.preventDefault(); el.mediaVideo.paused ? el.mediaVideo.play() : el.mediaVideo.pause(); }
     });
   }
@@ -3562,11 +4208,12 @@
     applyTheme(state.theme, true);
     applyWallpaperBrightness();
     applyClockSettings();
-    setLayoutMode('split', true);
+    setLayoutMode('home', true);
     expandMasterRail(true); // Briefly show left master rail, then smoothly shrink into Bottom-Left Orb!
     applyMirrorCanvasTransform();
     setupSplitResizer();
     setupMirrorReverseTouch();
+    setupSecondarySlotsInteraction();
     setupVideoEvents();
     bindEvents();
     updateTouchControlUi();

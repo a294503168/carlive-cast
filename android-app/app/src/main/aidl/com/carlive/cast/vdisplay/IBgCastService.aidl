@@ -6,13 +6,15 @@ interface IBgCastService {
     // Reserved Shizuku destroy transaction code
     void destroy() = 16777114;
 
-    int startDisplay(in ParcelFileDescriptor frameWriteFd, int width, int height, int dpi, int fps, int quality) = 1;
-    String launchApp(String packageName) = 2;
-    void resizeDisplay(int width, int height, int dpi) = 3;
-    void updateConfig(int fps, int quality) = 4;
-    void injectTap(float normX, float normY, long durationMs) = 5;
-    void injectSwipe(in float[] xs, in float[] ys, long durationMs) = 6;
-    void injectNavKey(String key) = 7;
-    void stopDisplay() = 8;
-    String getLastError() = 9;
+    boolean attachFramePipe(in ParcelFileDescriptor frameWriteFd) = 1;
+    int startSlotDisplay(int slotId, int width, int height, int dpi, int fps, int quality) = 2;
+    String launchAppOnSlot(int slotId, String packageName) = 3;
+    void resizeSlotDisplay(int slotId, int width, int height, int dpi) = 4;
+    void updateSlotConfig(int slotId, int fps, int quality) = 5;
+    void injectTapOnSlot(int slotId, float normX, float normY, long durationMs) = 6;
+    void injectSwipeOnSlot(int slotId, in float[] xs, in float[] ys, long durationMs) = 7;
+    void injectNavKeyOnSlot(int slotId, String key) = 8;
+    void stopSlotDisplay(int slotId) = 9;
+    void stopAllDisplays() = 10;
+    String getLastError() = 11;
 }

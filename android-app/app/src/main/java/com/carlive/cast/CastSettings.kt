@@ -225,6 +225,52 @@ class CastSettings(context: Context) {
         }
     }
 
+    fun getCustomStreamApps(): List<String> {
+        val raw = prefs.getString(KEY_CUSTOM_STREAM_APPS, "[]") ?: "[]"
+        val arr = try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val out = mutableListOf<String>()
+        val seen = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            val pkg = arr.optString(i, "").trim()
+            if (pkg.isNotEmpty() && PKG_REGEX.matches(pkg) && seen.add(pkg)) {
+                out.add(pkg)
+            }
+        }
+        return out
+    }
+
+    fun setCustomStreamApps(packages: List<String>) {
+        val clean = JSONArray()
+        val seen = HashSet<String>()
+        for (raw in packages) {
+            val pkg = raw.trim()
+            if (pkg.isNotEmpty() && PKG_REGEX.matches(pkg) && seen.add(pkg)) {
+                clean.put(pkg)
+            }
+        }
+        prefs.edit().putString(KEY_CUSTOM_STREAM_APPS, clean.toString()).apply()
+    }
+
+    fun addCustomStreamApp(packageName: String) {
+        val pkg = packageName.trim()
+        if (!PKG_REGEX.matches(pkg)) return
+        val list = getCustomStreamApps().toMutableList()
+        list.remove(pkg)
+        list.add(0, pkg)
+        setCustomStreamApps(list)
+    }
+
+    fun removeCustomStreamApp(packageName: String) {
+        val list = getCustomStreamApps().toMutableList()
+        if (list.remove(packageName.trim())) {
+            setCustomStreamApps(list)
+        }
+    }
+
     companion object {
         private const val KEY_PORT = "server_port"
         private const val KEY_MAX_SIDE = "cast_max_side"
@@ -240,7 +286,9 @@ class CastSettings(context: Context) {
         private const val KEY_DLNA_SAVED = "dlna_saved_streams_json"
         private const val KEY_PIN_ENABLED = "security_pin_enabled"
         private const val KEY_ACCESS_PIN = "security_access_pin"
+        private const val KEY_CUSTOM_STREAM_APPS = "custom_stream_apps_json"
         private const val LEGACY_DLNA_NAME = "极屏投屏 Live (车载)"
         private const val DEFAULT_DLNA_NAME = "极屏影音 · 车载 (DLNA)"
+        private val PKG_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
     }
 }

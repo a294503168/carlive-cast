@@ -21,11 +21,14 @@ import android.view.InputEvent
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import androidx.annotation.Keep
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -35,14 +38,14 @@ import kotlin.math.min
 import kotlin.system.exitProcess
 
 /**
- * Hardened Shizuku UserService for EasyControl-style Background VirtualDisplay App Streaming.
+ * Multi-Slot High-Resolution Shizuku UserService for Concurrent Background VirtualDisplay Streaming.
  *
- * Security invariants:
+ * Security & Architecture invariants:
  * - Bound EXCLUSIVELY to com.carlive.cast via Shizuku authenticated Binder IPC (zero TCP ports, zero ADB 5555).
- * - Frames travel over an anonymous in-memory kernel pipe (ParcelFileDescriptor.createPipe) — zero socket name/path.
- * - ZERO arbitrary shell execution (/runShell does not exist).
- * - Strict package-name regex validation and strict nav-key allowlist.
- * - Automatically tears down VirtualDisplay on stopDisplay(), pipe close, or Shizuku destroy().
+ * - Frames for all active slots (0..3) travel over ONE multiplexed anonymous in-memory kernel pipe.
+ * - ZERO arbitrary shell execution (/runShell does not exist); strict package regex & nav-key allowlist.
+ * - Uses UID-matched Context (com.android.shell on UID 2000) + 5-tier VirtualDisplay flag fallback.
+ * - Automatically tears down all VirtualDisplays on stopAllDisplays(), pipe EOF, or Shizuku destroy().
  */
 @Keep
 @SuppressLint("PrivateApi,BlockedPrivateApi,SoonBlockedPrivateApi,DiscouragedPrivateApi")
@@ -50,45 +53,18 @@ class ShizukuBgCastService : IBgCastService.Stub {
 
     private var serviceContext: Context? = null
 
-    private val active = AtomicBoolean(false)
     private val writeLock = Any()
     private val inputExecutor = Executors.newSingleThreadExecutor()
+    private val slots = ConcurrentHashMap<Int, VdSlot>()
 
-    private var captureThread: HandlerThread? = null
-    private var captureHandler: Handler? = null
-    private var virtualDisplay: VirtualDisplay? = null
-    private var imageReader: ImageReader? = null
+    @Volatile
     private var framePfd: ParcelFileDescriptor? = null
+
+    @Volatile
     private var frameOut: DataOutputStream? = null
 
     @Volatile
-    private var vdId: Int = -1
-
-    @Volatile
-    private var vdWidth: Int = 720
-
-    @Volatile
-    private var vdHeight: Int = 1280
-
-    @Volatile
-    private var vdDpi: Int = 280
-
-    @Volatile
-    private var targetFps: Int = 30
-
-    @Volatile
-    private var jpegQuality: Int = 85
-
-    @Volatile
     private var lastErrorMsg: String = ""
-
-    private var paddedBitmap: Bitmap? = null
-    private var cleanBitmap: Bitmap? = null
-    private val jpegBuffer = ByteArrayOutputStream(262144)
-    private var lastFrameNs = 0L
-    private var lastSentMs = 0L
-    private var lastJpegBytes: ByteArray? = null
-    private var hasTrailingFrame = false
 
     private var inputManagerObj: Any? = null
     private var injectInputMethod: Method? = null
@@ -105,65 +81,109 @@ class ShizukuBgCastService : IBgCastService.Stub {
         initReflectionSafely()
     }
 
-    private val trailingFlushRunnable = Runnable {
-        if (!active.get() || !hasTrailingFrame) return@Runnable
-        hasTrailingFrame = false
-        val bmp = cleanBitmap ?: return@Runnable
-        encodeAndWrite(bmp)
-    }
+    private inner class VdSlot(
+        val slotId: Int,
+        @Volatile var width: Int,
+        @Volatile var height: Int,
+        @Volatile var dpi: Int,
+        @Volatile var targetFps: Int,
+        @Volatile var jpegQuality: Int
+    ) {
+        val active = AtomicBoolean(false)
+        @Volatile var vdId: Int = -1
+        var thread: HandlerThread? = null
+        var handler: Handler? = null
+        var virtualDisplay: VirtualDisplay? = null
+        var imageReader: ImageReader? = null
+        var paddedBitmap: Bitmap? = null
+        var cleanBitmap: Bitmap? = null
+        val jpegBuffer = ByteArrayOutputStream(327680)
+        var lastFrameNs: Long = 0L
+        var lastSentMs: Long = 0L
+        var lastJpegBytes: ByteArray? = null
+        var hasTrailingFrame: Boolean = false
 
-    private val keepaliveRunnable = object : Runnable {
-        override fun run() {
-            if (!active.get()) return
-            val now = System.currentTimeMillis()
-            val prev = lastJpegBytes
-            if (prev != null && now - lastSentMs >= 1300L) {
-                writeFramePacket(vdWidth, vdHeight, prev)
-                lastSentMs = now
+        val trailingFlushRunnable = Runnable {
+            if (!active.get() || !hasTrailingFrame) return@Runnable
+            hasTrailingFrame = false
+            val bmp = cleanBitmap ?: return@Runnable
+            encodeAndWrite(this, bmp)
+        }
+
+        val keepaliveRunnable = object : Runnable {
+            override fun run() {
+                if (!active.get()) return
+                val now = System.currentTimeMillis()
+                val prev = lastJpegBytes
+                if (prev != null && now - lastSentMs >= 1400L) {
+                    writeFramePacket(slotId, width, height, prev)
+                    lastSentMs = now
+                }
+                handler?.postDelayed(this, 1200L)
             }
-            captureHandler?.postDelayed(this, 1100L)
         }
     }
 
     override fun destroy() {
-        stopDisplay()
+        stopAllDisplays()
         try { inputExecutor.shutdownNow() } catch (_: Exception) {}
         exitProcess(0)
     }
 
     override fun getLastError(): String = lastErrorMsg
 
-    override fun startDisplay(
-        frameWriteFd: ParcelFileDescriptor?,
+    override fun attachFramePipe(frameWriteFd: ParcelFileDescriptor?): Boolean {
+        if (frameWriteFd == null) {
+            lastErrorMsg = "缺少视频帧通道"
+            return false
+        }
+        synchronized(writeLock) {
+            closePipeLocked()
+            framePfd = frameWriteFd
+            frameOut = DataOutputStream(
+                BufferedOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(frameWriteFd), 131072)
+            )
+        }
+        return true
+    }
+
+    override fun startSlotDisplay(
+        slotId: Int,
         width: Int,
         height: Int,
         dpi: Int,
         fps: Int,
         quality: Int
     ): Int {
-        if (frameWriteFd == null) {
-            lastErrorMsg = "缺少视频帧通道"
+        if (slotId !in 0 until MAX_SLOTS) {
+            lastErrorMsg = "无效的虚拟屏槽位 #$slotId"
             return -1
         }
-        stopDisplay()
+        if (frameOut == null) {
+            lastErrorMsg = "视频帧管道未初始化"
+            return -1
+        }
+
+        stopSlotDisplay(slotId)
         lastErrorMsg = ""
 
-        val w = (width.coerceIn(320, 1920) and 0x7FFFFFFE)
-        val h = (height.coerceIn(320, 2160) and 0x7FFFFFFE)
-        val d = dpi.coerceIn(140, 480)
-        vdWidth = w
-        vdHeight = h
-        vdDpi = d
-        targetFps = fps.coerceIn(10, 60)
-        jpegQuality = quality.coerceIn(45, 96)
+        val w = (width.coerceIn(320, 2560) and 0x7FFFFFFE)
+        val h = (height.coerceIn(320, 2560) and 0x7FFFFFFE)
+        val d = dpi.coerceIn(120, 480)
+        val slot = VdSlot(
+            slotId = slotId,
+            width = w,
+            height = h,
+            dpi = d,
+            targetFps = fps.coerceIn(10, 60),
+            jpegQuality = quality.coerceIn(50, 96)
+        )
 
-        framePfd = frameWriteFd
-        frameOut = DataOutputStream(BufferedOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(frameWriteFd), 65536))
-
-        val thread = HandlerThread("CarLiveShizukuVd", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
-        captureThread = thread
+        val thread = HandlerThread("CarLiveVdSlot-$slotId", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
         val handler = Handler(thread.looper)
-        captureHandler = handler
+        slot.thread = thread
+        slot.handler = handler
+        slots[slotId] = slot
 
         val latch = CountDownLatch(1)
         handler.post {
@@ -171,37 +191,41 @@ class ShizukuBgCastService : IBgCastService.Stub {
                 val uidCtx = resolveUidMatchedContext()
                 val dm = createDisplayManager(uidCtx)
 
-                val reader = createReader(w, h, handler)
-                imageReader = reader
-                val vd = createVirtualDisplayWithFallback(dm, w, h, d, reader.surface)
-                virtualDisplay = vd
-                vdId = vd.display.displayId
-                active.set(true)
-                lastSentMs = System.currentTimeMillis()
-                handler.postDelayed(keepaliveRunnable, 1100L)
+                val reader = createReader(slot, w, h, handler)
+                slot.imageReader = reader
+                val vd = createVirtualDisplayWithFallback(dm, "CarLiveBgSlot$slotId", w, h, d, reader.surface)
+                slot.virtualDisplay = vd
+                slot.vdId = vd.display.displayId
+                slot.active.set(true)
+                slot.lastSentMs = System.currentTimeMillis()
+                handler.postDelayed(slot.keepaliveRunnable, 1200L)
             } catch (t: Throwable) {
                 val root = unwrapThrowable(t)
-                lastErrorMsg = "创建后台虚拟屏失败: ${root.javaClass.simpleName}: ${root.message}"
-                vdId = -1
-                active.set(false)
+                lastErrorMsg = "创建后台虚拟屏 #$slotId 失败: ${root.javaClass.simpleName}: ${root.message}"
+                slot.vdId = -1
+                slot.active.set(false)
             } finally {
                 latch.countDown()
             }
         }
 
-        try { latch.await(4000L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
-        if (vdId <= 0) {
-            stopDisplay()
+        try { latch.await(4500L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+        if (slot.vdId <= 0) {
+            stopSlotDisplay(slotId)
             return -1
         }
-        return vdId
+        return slot.vdId
     }
 
-    override fun launchApp(packageName: String?): String {
+    override fun launchAppOnSlot(slotId: Int, packageName: String?): String {
         val pkg = (packageName ?: "").trim()
-        if (vdId <= 0 || !active.get()) return "ERR:后台虚拟屏尚未启动"
+        val slot = slots[slotId]
+        if (slot == null || slot.vdId <= 0 || !slot.active.get()) {
+            return "ERR:后台虚拟屏模块 #${slotId + 1} 尚未启动"
+        }
         if (!PKG_REGEX.matches(pkg)) return "ERR:非法应用包名"
 
+        val vdId = slot.vdId
         val component = resolveMainComponent(pkg)
         // Strict ProcessBuilder arg-array — ZERO shell interpolation!
         val primaryArgs = if (component != null && ACT_REGEX.matches(component)) {
@@ -242,47 +266,66 @@ class ShizukuBgCastService : IBgCastService.Stub {
         return "ERR:$lastErr"
     }
 
-    override fun resizeDisplay(width: Int, height: Int, dpi: Int) {
-        if (!active.get()) return
-        val w = (width.coerceIn(320, 1920) and 0x7FFFFFFE)
-        val h = (height.coerceIn(320, 2160) and 0x7FFFFFFE)
-        val d = dpi.coerceIn(140, 480)
-        captureHandler?.post {
-            val vd = virtualDisplay ?: return@post
-            val handler = captureHandler ?: return@post
-            if (w == vdWidth && h == vdHeight) return@post
-            vdWidth = w
-            vdHeight = h
-            vdDpi = d
-            val oldReader = imageReader
+    override fun resizeSlotDisplay(slotId: Int, width: Int, height: Int, dpi: Int) {
+        val slot = slots[slotId] ?: return
+        if (!slot.active.get()) return
+        val w = (width.coerceIn(320, 2560) and 0x7FFFFFFE)
+        val h = (height.coerceIn(320, 2560) and 0x7FFFFFFE)
+        val d = dpi.coerceIn(120, 480)
+        slot.handler?.post {
+            val vd = slot.virtualDisplay ?: return@post
+            val handler = slot.handler ?: return@post
+            if (w == slot.width && h == slot.height && d == slot.dpi) return@post
+            val sizeChanged = (w != slot.width || h != slot.height)
+            slot.width = w
+            slot.height = h
+            slot.dpi = d
             try {
-                val newReader = createReader(w, h, handler)
-                imageReader = newReader
-                vd.surface = newReader.surface
-                vd.resize(w, h, d)
-                handler.postDelayed({
-                    try { oldReader?.close() } catch (_: Exception) {}
-                }, 200L)
+                if (sizeChanged) {
+                    val oldReader = slot.imageReader
+                    val newReader = createReader(slot, w, h, handler)
+                    slot.imageReader = newReader
+                    vd.surface = newReader.surface
+                    vd.resize(w, h, d)
+                    handler.postDelayed({
+                        try { oldReader?.close() } catch (_: Exception) {}
+                    }, 220L)
+                } else {
+                    vd.resize(w, h, d)
+                }
             } catch (_: Throwable) {}
         }
     }
 
-    override fun updateConfig(fps: Int, quality: Int) {
-        targetFps = fps.coerceIn(10, 60)
-        jpegQuality = quality.coerceIn(45, 96)
+    override fun updateSlotConfig(slotId: Int, fps: Int, quality: Int) {
+        val cleanFps = fps.coerceIn(10, 60)
+        val cleanQ = quality.coerceIn(50, 96)
+        if (slotId < 0) {
+            slots.values.forEach {
+                it.targetFps = cleanFps
+                it.jpegQuality = cleanQ
+            }
+        } else {
+            slots[slotId]?.let {
+                it.targetFps = cleanFps
+                it.jpegQuality = cleanQ
+            }
+        }
     }
 
-    override fun injectTap(normX: Float, normY: Float, durationMs: Long) {
-        if (!active.get() || vdId <= 0) return
-        val x = normX.coerceIn(0f, 1f) * vdWidth
-        val y = normY.coerceIn(0f, 1f) * vdHeight
-        val dur = durationMs.coerceIn(30L, 600L)
+    override fun injectTapOnSlot(slotId: Int, normX: Float, normY: Float, durationMs: Long) {
+        val slot = slots[slotId] ?: return
+        val vdId = slot.vdId
+        if (!slot.active.get() || vdId <= 0) return
+        val x = normX.coerceIn(0f, 1f) * slot.width
+        val y = normY.coerceIn(0f, 1f) * slot.height
+        val dur = durationMs.coerceIn(30L, 1200L)
         inputExecutor.execute {
             val downTime = SystemClock.uptimeMillis()
             val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
                 source = InputDevice.SOURCE_TOUCHSCREEN
             }
-            injectEventOnVd(down)
+            injectEventOnVd(vdId, down)
             down.recycle()
 
             try { Thread.sleep(dur) } catch (_: InterruptedException) {}
@@ -291,22 +334,26 @@ class ShizukuBgCastService : IBgCastService.Stub {
             val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0).apply {
                 source = InputDevice.SOURCE_TOUCHSCREEN
             }
-            injectEventOnVd(up)
+            injectEventOnVd(vdId, up)
             up.recycle()
         }
     }
 
-    override fun injectSwipe(xs: FloatArray?, ys: FloatArray?, durationMs: Long) {
-        if (!active.get() || vdId <= 0 || xs == null || ys == null) return
+    override fun injectSwipeOnSlot(slotId: Int, xs: FloatArray?, ys: FloatArray?, durationMs: Long) {
+        val slot = slots[slotId] ?: return
+        val vdId = slot.vdId
+        if (!slot.active.get() || vdId <= 0 || xs == null || ys == null) return
         val count = min(min(xs.size, ys.size), 36)
         if (count < 2) return
         val dur = durationMs.coerceIn(60L, 1500L)
+        val w = slot.width
+        val h = slot.height
         inputExecutor.execute {
             val downTime = SystemClock.uptimeMillis()
             val stepDelay = max(8L, dur / (count - 1))
             for (i in 0 until count) {
-                val px = xs[i].coerceIn(0f, 1f) * vdWidth
-                val py = ys[i].coerceIn(0f, 1f) * vdHeight
+                val px = xs[i].coerceIn(0f, 1f) * w
+                val py = ys[i].coerceIn(0f, 1f) * h
                 val action = when (i) {
                     0 -> MotionEvent.ACTION_DOWN
                     count - 1 -> MotionEvent.ACTION_UP
@@ -316,7 +363,7 @@ class ShizukuBgCastService : IBgCastService.Stub {
                 val ev = MotionEvent.obtain(downTime, now, action, px, py, 0).apply {
                     source = InputDevice.SOURCE_TOUCHSCREEN
                 }
-                injectEventOnVd(ev)
+                injectEventOnVd(vdId, ev)
                 ev.recycle()
                 if (i < count - 1) {
                     try { Thread.sleep(stepDelay) } catch (_: InterruptedException) {}
@@ -325,8 +372,10 @@ class ShizukuBgCastService : IBgCastService.Stub {
         }
     }
 
-    override fun injectNavKey(key: String?) {
-        if (!active.get() || vdId <= 0 || key.isNullOrBlank()) return
+    override fun injectNavKeyOnSlot(slotId: Int, key: String?) {
+        val slot = slots[slotId] ?: return
+        val vdId = slot.vdId
+        if (!slot.active.get() || vdId <= 0 || key.isNullOrBlank()) return
         // Strict keycode allowlist only!
         val keyCode = when (key.lowercase()) {
             "back" -> KeyEvent.KEYCODE_BACK
@@ -341,41 +390,46 @@ class ShizukuBgCastService : IBgCastService.Stub {
             val now = SystemClock.uptimeMillis()
             val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
             val up = KeyEvent(now, now + 35L, KeyEvent.ACTION_UP, keyCode, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
-            injectEventOnVd(down)
-            injectEventOnVd(up)
+            injectEventOnVd(vdId, down)
+            injectEventOnVd(vdId, up)
         }
     }
 
-    override fun stopDisplay() {
-        active.set(false)
-        vdId = -1
-        val handler = captureHandler
-        val thread = captureThread
-        val vd = virtualDisplay
-        val reader = imageReader
-        val out = frameOut
-        val pfd = framePfd
+    override fun stopSlotDisplay(slotId: Int) {
+        val slot = slots.remove(slotId) ?: return
+        releaseSlotResources(slot)
+    }
 
-        captureHandler = null
-        captureThread = null
-        virtualDisplay = null
-        imageReader = null
-        frameOut = null
-        framePfd = null
-        lastJpegBytes = null
-        hasTrailingFrame = false
+    override fun stopAllDisplays() {
+        val all = slots.values.toList()
+        slots.clear()
+        all.forEach { releaseSlotResources(it) }
+        synchronized(writeLock) {
+            closePipeLocked()
+        }
+    }
+
+    private fun releaseSlotResources(slot: VdSlot) {
+        slot.active.set(false)
+        slot.vdId = -1
+        val handler = slot.handler
+        val thread = slot.thread
+        val vd = slot.virtualDisplay
+        val reader = slot.imageReader
+        slot.handler = null
+        slot.thread = null
+        slot.virtualDisplay = null
+        slot.imageReader = null
+        slot.lastJpegBytes = null
+        slot.hasTrailingFrame = false
 
         val cleanup = Runnable {
             try { vd?.release() } catch (_: Exception) {}
             try { reader?.close() } catch (_: Exception) {}
-            try { paddedBitmap?.recycle() } catch (_: Exception) {}
-            try { cleanBitmap?.recycle() } catch (_: Exception) {}
-            paddedBitmap = null
-            cleanBitmap = null
-            synchronized(writeLock) {
-                try { out?.close() } catch (_: Exception) {}
-                try { pfd?.close() } catch (_: Exception) {}
-            }
+            try { slot.paddedBitmap?.recycle() } catch (_: Exception) {}
+            try { slot.cleanBitmap?.recycle() } catch (_: Exception) {}
+            slot.paddedBitmap = null
+            slot.cleanBitmap = null
             try { thread?.quitSafely() } catch (_: Exception) {}
         }
 
@@ -385,6 +439,15 @@ class ShizukuBgCastService : IBgCastService.Stub {
         } else {
             cleanup.run()
         }
+    }
+
+    private fun closePipeLocked() {
+        val out = frameOut
+        val pfd = framePfd
+        frameOut = null
+        framePfd = null
+        try { out?.close() } catch (_: Exception) {}
+        try { pfd?.close() } catch (_: Exception) {}
     }
 
     private fun resolveBaseContext(): Context {
@@ -411,10 +474,9 @@ class ShizukuBgCastService : IBgCastService.Stub {
     }
 
     /**
-     * Shizuku UserService runs as shell (UID 2000) or root (UID 0), whereas Shizuku's injected
-     * Context has packageName="com.carlive.cast" (and systemMain has "android").
-     * DisplayManagerService enforces validatePackageName(callingUid, packageName), so we MUST
-     * present a Context whose packageName/opPackageName/AttributionSource matches Process.myUid().
+     * Shizuku UserService runs as shell (UID 2000) or root (UID 0).
+     * DisplayManagerService enforces validatePackageName(callingUid, packageName), so we present
+     * a Context whose packageName/opPackageName/AttributionSource matches Process.myUid().
      */
     private fun resolveUidMatchedContext(): Context {
         val base = resolveBaseContext()
@@ -432,8 +494,6 @@ class ShizukuBgCastService : IBgCastService.Stub {
     }
 
     private fun createDisplayManager(uidCtx: Context): DisplayManager {
-        // Construct DisplayManager directly with uidCtx so mContext.getPackageName() is guaranteed
-        // to return the UID-matched package (e.g. "com.android.shell"), not the unwrapped ContextImpl.
         return try {
             DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
                 .apply { isAccessible = true }
@@ -446,22 +506,16 @@ class ShizukuBgCastService : IBgCastService.Stub {
 
     private fun createVirtualDisplayWithFallback(
         dm: DisplayManager,
+        name: String,
         w: Int,
         h: Int,
         dpi: Int,
-        surface: android.view.Surface
+        surface: Surface
     ): VirtualDisplay {
         var lastError: Throwable? = null
         for (flags in buildVirtualDisplayFlagTiers()) {
             try {
-                val vd = dm.createVirtualDisplay(
-                    "CarLiveBgDisplay",
-                    w,
-                    h,
-                    dpi,
-                    surface,
-                    flags
-                )
+                val vd = dm.createVirtualDisplay(name, w, h, dpi, surface, flags)
                 if (vd != null && vd.display != null && vd.display.displayId > 0) {
                     return vd
                 }
@@ -475,7 +529,7 @@ class ShizukuBgCastService : IBgCastService.Stub {
 
     private fun unwrapThrowable(t: Throwable): Throwable {
         var cur = t
-        while (cur is java.lang.reflect.InvocationTargetException && cur.targetException != null) {
+        while (cur is InvocationTargetException && cur.targetException != null) {
             cur = cur.targetException
         }
         return cur
@@ -494,35 +548,30 @@ class ShizukuBgCastService : IBgCastService.Stub {
     }
 
     private fun buildVirtualDisplayFlagTiers(): List<Int> {
-        val flagPublic = 1 // VIRTUAL_DISPLAY_FLAG_PUBLIC
-        val flagPresentation = 1 shl 1 // VIRTUAL_DISPLAY_FLAG_PRESENTATION
-        val flagOwnContentOnly = 1 shl 3 // VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-        val flagSupportsTouch = 1 shl 6 // VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
-        val flagRotatesWithContent = 1 shl 7 // VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT
-        val flagDestroyOnRemoval = 1 shl 8 // VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL
-        val flagTrusted = 1 shl 10 // VIRTUAL_DISPLAY_FLAG_TRUSTED
-        val flagOwnDisplayGroup = 1 shl 11 // VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
-        val flagAlwaysUnlocked = 1 shl 12 // VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
-        val flagTouchFeedbackDisabled = 1 shl 13 // VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED
+        val flagPublic = 1
+        val flagPresentation = 1 shl 1
+        val flagOwnContentOnly = 1 shl 3
+        val flagSupportsTouch = 1 shl 6
+        val flagRotatesWithContent = 1 shl 7
+        val flagDestroyOnRemoval = 1 shl 8
+        val flagTrusted = 1 shl 10
+        val flagOwnDisplayGroup = 1 shl 11
+        val flagAlwaysUnlocked = 1 shl 12
+        val flagTouchFeedbackDisabled = 1 shl 13
 
         val interactiveBase = flagPublic or flagPresentation or flagOwnContentOnly or
             flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval
 
         val tiers = mutableListOf<Int>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Tier 1: Full independent always-unlocked display (keeps apps running while phone locked)
             tiers.add(
                 interactiveBase or flagTrusted or flagOwnDisplayGroup or
                     flagAlwaysUnlocked or flagTouchFeedbackDisabled
             )
-            // Tier 2: Trusted + independent display group (when ADD_ALWAYS_UNLOCKED_DISPLAY is denied)
             tiers.add(interactiveBase or flagTrusted or flagOwnDisplayGroup)
-            // Tier 3: Trusted virtual display only
             tiers.add(interactiveBase or flagTrusted)
         }
-        // Tier 4: Public interactive virtual display (Android 15 QPR2+/16 when ADD_TRUSTED_DISPLAY is restricted for shell)
         tiers.add(interactiveBase)
-        // Tier 5: Minimal compatible public virtual display
         tiers.add(flagPublic or flagPresentation or flagOwnContentOnly)
         return tiers
     }
@@ -547,16 +596,26 @@ class ShizukuBgCastService : IBgCastService.Stub {
         }
     }
 
-    private fun createReader(w: Int, h: Int, handler: Handler): ImageReader {
-        return ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4).apply {
-            setOnImageAvailableListener({ r -> onFrameAvailable(r) }, handler)
+    private fun createReader(slot: VdSlot, w: Int, h: Int, handler: Handler): ImageReader {
+        return ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3).apply {
+            setOnImageAvailableListener({ r -> onFrameAvailable(slot, r) }, handler)
         }
     }
 
-    private fun onFrameAvailable(reader: ImageReader) {
+    private fun effectiveFpsForSlot(slot: VdSlot): Int {
+        val activeCount = slots.size.coerceAtLeast(1)
+        val requested = slot.targetFps.coerceIn(10, 60)
+        return when {
+            activeCount <= 1 -> requested
+            activeCount == 2 -> if (slot.slotId == 0) requested.coerceAtMost(40) else requested.coerceAtMost(30)
+            else -> if (slot.slotId == 0) requested.coerceAtMost(30) else requested.coerceAtMost(22)
+        }
+    }
+
+    private fun onFrameAvailable(slot: VdSlot, reader: ImageReader) {
         val image = try { reader.acquireLatestImage() } catch (_: Exception) { null } ?: return
         try {
-            if (!active.get()) return
+            if (!slot.active.get()) return
             val w = image.width
             val h = image.height
             val plane = image.planes[0]
@@ -565,11 +624,11 @@ class ShizukuBgCastService : IBgCastService.Stub {
             val rowStride = plane.rowStride
             val paddedW = w + (rowStride - pixelStride * w) / pixelStride
 
-            var src = paddedBitmap
+            var src = slot.paddedBitmap
             if (src == null || src.width != paddedW || src.height != h) {
                 src?.recycle()
                 src = Bitmap.createBitmap(paddedW, h, Bitmap.Config.ARGB_8888)
-                paddedBitmap = src
+                slot.paddedBitmap = src
             }
             buf.rewind()
             src.copyPixelsFromBuffer(buf)
@@ -577,7 +636,7 @@ class ShizukuBgCastService : IBgCastService.Stub {
             val clean = if (paddedW == w) {
                 src
             } else {
-                var crop = cleanBitmap
+                var crop = slot.cleanBitmap
                 if (crop == null || crop === src || crop.width != w || crop.height != h) {
                     if (crop != null && crop !== src) crop.recycle()
                     crop = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -585,51 +644,52 @@ class ShizukuBgCastService : IBgCastService.Stub {
                 Canvas(crop).drawBitmap(src, 0f, 0f, null)
                 crop
             }
-            cleanBitmap = clean
+            slot.cleanBitmap = clean
 
             val nowNs = System.nanoTime()
-            val minIntervalNs = 1_000_000_000L / targetFps.coerceIn(10, 60)
-            val elapsedNs = nowNs - lastFrameNs
+            val minIntervalNs = 1_000_000_000L / effectiveFpsForSlot(slot)
+            val elapsedNs = nowNs - slot.lastFrameNs
             if (elapsedNs < minIntervalNs) {
-                hasTrailingFrame = true
-                val waitMs = ((minIntervalNs - elapsedNs) / 1_000_000L).coerceIn(8L, 80L)
-                captureHandler?.removeCallbacks(trailingFlushRunnable)
-                captureHandler?.postDelayed(trailingFlushRunnable, waitMs)
+                slot.hasTrailingFrame = true
+                val waitMs = ((minIntervalNs - elapsedNs) / 1_000_000L).coerceIn(8L, 85L)
+                slot.handler?.removeCallbacks(slot.trailingFlushRunnable)
+                slot.handler?.postDelayed(slot.trailingFlushRunnable, waitMs)
                 return
             }
-            hasTrailingFrame = false
-            captureHandler?.removeCallbacks(trailingFlushRunnable)
-            encodeAndWrite(clean)
+            slot.hasTrailingFrame = false
+            slot.handler?.removeCallbacks(slot.trailingFlushRunnable)
+            encodeAndWrite(slot, clean)
         } catch (_: Throwable) {
         } finally {
             try { image.close() } catch (_: Exception) {}
         }
     }
 
-    private fun encodeAndWrite(bmp: Bitmap) {
-        if (!active.get() || bmp.isRecycled) return
-        jpegBuffer.reset()
-        bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(45, 96), jpegBuffer)
-        val bytes = jpegBuffer.toByteArray()
-        lastFrameNs = System.nanoTime()
-        lastSentMs = System.currentTimeMillis()
-        lastJpegBytes = bytes
-        writeFramePacket(bmp.width, bmp.height, bytes)
+    private fun encodeAndWrite(slot: VdSlot, bmp: Bitmap) {
+        if (!slot.active.get() || bmp.isRecycled) return
+        slot.jpegBuffer.reset()
+        bmp.compress(Bitmap.CompressFormat.JPEG, slot.jpegQuality.coerceIn(50, 96), slot.jpegBuffer)
+        val bytes = slot.jpegBuffer.toByteArray()
+        slot.lastFrameNs = System.nanoTime()
+        slot.lastSentMs = System.currentTimeMillis()
+        slot.lastJpegBytes = bytes
+        writeFramePacket(slot.slotId, bmp.width, bmp.height, bytes)
     }
 
-    private fun writeFramePacket(w: Int, h: Int, jpeg: ByteArray) {
+    private fun writeFramePacket(slotId: Int, w: Int, h: Int, jpeg: ByteArray) {
         synchronized(writeLock) {
             val out = frameOut ?: return
             try {
                 out.writeInt(MAGIC_FRM)
+                out.writeInt(slotId)
                 out.writeInt(w)
                 out.writeInt(h)
                 out.writeInt(jpeg.size)
                 out.write(jpeg)
                 out.flush()
             } catch (_: Throwable) {
-                // Pipe closed by app -> immediately release VirtualDisplay!
-                stopDisplay()
+                // Pipe closed by app -> immediately release all VirtualDisplays!
+                stopAllDisplays()
             }
         }
     }
@@ -651,7 +711,7 @@ class ShizukuBgCastService : IBgCastService.Stub {
         } catch (_: Throwable) {}
     }
 
-    private fun injectEventOnVd(ev: InputEvent) {
+    private fun injectEventOnVd(vdId: Int, ev: InputEvent) {
         try {
             setDisplayIdMethod?.invoke(ev, vdId)
             injectInputMethod?.invoke(inputManagerObj, ev, 0)
@@ -660,6 +720,7 @@ class ShizukuBgCastService : IBgCastService.Stub {
 
     companion object {
         const val MAGIC_FRM = 0x46524D45 // "FRME"
+        const val MAX_SLOTS = 4
         private val PKG_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
         private val ACT_REGEX = Regex("^[a-zA-Z0-9_.$]+$")
     }

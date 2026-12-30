@@ -10,31 +10,67 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import com.carlive.cast.BuildConfig
 import com.carlive.cast.CastConfig
+import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import java.io.BufferedInputStream
 import java.io.DataInputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+data class SlotFramePacket(
+    val id: Long,
+    val slotId: Int,
+    val width: Int,
+    val height: Int,
+    val jpeg: ByteArray
+)
+
+data class BgDisplaySlotInfo(
+    val slotId: Int,
+    val displayId: Int,
+    val activePackage: String,
+    val activeAppName: String,
+    val width: Int,
+    val height: Int,
+    val dpi: Int
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("slotId", slotId)
+        put("displayId", displayId)
+        put("active", displayId > 0)
+        put("activePackage", activePackage)
+        put("activeAppName", activeAppName)
+        put("width", width)
+        put("height", height)
+        put("dpi", dpi)
+    }
+}
 
 /**
- * App-side Shizuku Controller & Frame Pipe Bridge for EasyControl-style Background VirtualDisplay.
+ * Multi-Slot High-Resolution Shizuku Controller & Multiplexed Frame Pipe Bridge.
  *
- * Security model:
- * - Official Shizuku UserService (daemon=false) bound exclusively to com.carlive.cast via Binder IPC.
- * - Zero TCP ports, zero ADB 5555, zero mutable external jars, zero arbitrary shell execution.
- * - Uses anonymous in-memory kernel pipe (ParcelFileDescriptor.createPipe) for high-FPS JPEG streaming.
+ * Supports up to 4 concurrent independent Background VirtualDisplays (slotId 0..3):
+ * - Slot 0: Primary left cockpit module (or fullscreen), also mirrored into ScreenCaptureEngine for MJPEG/WS compatibility.
+ * - Slots 1..3: Independent homepage cockpit modules running separate apps simultaneously with isolated touch & nav keys!
  */
 class BgVirtualDisplayBridge(
     private val context: Context,
-    private val onFrameReceived: (jpeg: ByteArray, width: Int, height: Int) -> Unit,
+    private val onPrimaryFrameReceived: (jpeg: ByteArray, width: Int, height: Int) -> Unit,
+    private val onAnyFrameReceived: (packet: SlotFramePacket) -> Unit,
     private val onStateChanged: () -> Unit,
     private val onToastEvent: (String) -> Unit
 ) {
     private val appContext = context.applicationContext
-    private val running = AtomicBoolean(false)
+    private val serviceConnected = AtomicBoolean(false)
+    private val bindLock = Any()
 
     @Volatile
     private var remoteService: IBgCastService? = null
@@ -49,31 +85,49 @@ class BgVirtualDisplayBridge(
     private var readerThread: Thread? = null
 
     @Volatile
-    var virtualDisplayId: Int = -1
-        private set
+    private var lastConfig: CastConfig = CastConfig()
 
-    @Volatile
-    var activePackage: String = ""
-        private set
-
-    @Volatile
-    var activeAppName: String = ""
-        private set
-
-    @Volatile
-    var width: Int = 720
-        private set
-
-    @Volatile
-    var height: Int = 1280
-        private set
+    private val slotInfos = ConcurrentHashMap<Int, BgDisplaySlotInfo>()
+    private val latestSlotFrames = Array(MAX_SLOTS) { AtomicReference<SlotFramePacket?>(null) }
+    private val frameSeq = AtomicLong(0L)
+    val slotFrameSignal = Object()
 
     @Volatile
     var lastError: String = ""
         private set
 
     val isRunning: Boolean
-        get() = running.get()
+        get() = slotInfos.isNotEmpty()
+
+    val activeSlotCount: Int
+        get() = slotInfos.size
+
+    fun isSlotRunning(slotId: Int): Boolean = slotInfos.containsKey(slotId)
+
+    fun getSlotInfo(slotId: Int): BgDisplaySlotInfo? = slotInfos[slotId]
+
+    fun getLatestSlotFrame(slotId: Int): SlotFramePacket? {
+        return if (slotId in 0 until MAX_SLOTS) latestSlotFrames[slotId].get() else null
+    }
+
+    private fun primarySlot(): BgDisplaySlotInfo? {
+        return slotInfos[0] ?: slotInfos.values.minByOrNull { it.slotId }
+    }
+
+    val virtualDisplayId: Int
+        get() = primarySlot()?.displayId ?: -1
+
+    val activePackage: String
+        get() = primarySlot()?.activePackage ?: ""
+
+    val activeAppName: String
+        get() = primarySlot()?.activeAppName ?: ""
+
+    val width: Int
+        get() = primarySlot()?.width ?: 1080
+
+    val height: Int
+        get() = primarySlot()?.height ?: 1920
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(ComponentName(BuildConfig.APPLICATION_ID, ShizukuBgCastService::class.java.name))
@@ -146,19 +200,10 @@ class BgVirtualDisplayBridge(
         }
     }
 
-    fun start(
-        config: CastConfig,
-        initialPackage: String? = null,
-        initialAppName: String? = null,
-        preferredWidth: Int = 720,
-        preferredHeight: Int = 1280
-    ): Pair<Boolean, String> {
-        if (running.get() && remoteService != null) {
-            if (!initialPackage.isNullOrBlank()) {
-                val (ok, msg) = launchApp(initialPackage, initialAppName ?: initialPackage)
-                return Pair(ok, msg)
-            }
-            return Pair(true, "Shizuku 后台虚拟屏已在运行")
+    private fun ensureServiceBoundLocked(): Pair<IBgCastService?, String> {
+        val existing = remoteService
+        if (serviceConnected.get() && existing != null && existing.asBinder().pingBinder()) {
+            return Pair(existing, "")
         }
 
         if (!isShizukuRunning()) {
@@ -167,18 +212,15 @@ class BgVirtualDisplayBridge(
             } else {
                 "请先安装并启动 Shizuku（无需 Root），再点「授权 Shizuku」"
             }
-            lastError = msg
-            onStateChanged()
-            return Pair(false, msg)
+            return Pair(null, msg)
         }
         if (!hasShizukuPermission()) {
-            val msg = "尚未授予 Shizuku 权限，请先在手机 App 点「授权 Shizuku」"
-            lastError = msg
-            onStateChanged()
-            return Pair(false, msg)
+            return Pair(null, "尚未授予 Shizuku 权限，请先在手机 App 点「授权 Shizuku」")
         }
 
-        lastError = ""
+        // Clean stale connection before rebinding
+        teardownServiceConnectionLocked()
+
         val boundLatch = CountDownLatch(1)
         var boundSvc: IBgCastService? = null
 
@@ -193,20 +235,19 @@ class BgVirtualDisplayBridge(
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 remoteService = null
-                if (running.get()) {
+                serviceConnected.set(false)
+                if (slotInfos.isNotEmpty()) {
                     stop()
                 }
             }
         }
         currentConn = conn
 
-        try {
+        return try {
             Shizuku.bindUserService(userServiceArgs, conn)
             if (!boundLatch.await(5000L, TimeUnit.MILLISECONDS) || boundSvc == null) {
-                val msg = "连接 Shizuku 后台虚拟屏服务超时，请确认 Shizuku 正常运行"
-                lastError = msg
-                stop()
-                return Pair(false, msg)
+                teardownServiceConnectionLocked()
+                return Pair(null, "连接 Shizuku 后台虚拟屏服务超时，请确认 Shizuku 正常运行")
             }
 
             val svc = boundSvc!!
@@ -215,64 +256,139 @@ class BgVirtualDisplayBridge(
             val wFd = pipe[1]
             readPfd = rFd
 
-            val targetW = (preferredWidth.coerceIn(480, 1440) and 0x7FFFFFFE)
-            val targetH = (preferredHeight.coerceIn(480, 1920) and 0x7FFFFFFE)
-            width = targetW
-            height = targetH
-
-            val createdId = try {
-                svc.startDisplay(wFd, targetW, targetH, 280, config.fps, config.quality)
+            val attached = try {
+                svc.attachFramePipe(wFd)
             } finally {
-                // Close local copy of write end; remote UserService owns its duplicated fd
                 try { wFd.close() } catch (_: Exception) {}
             }
-
-            if (createdId <= 0) {
+            if (!attached) {
                 val err = try { svc.lastError } catch (_: Throwable) { "" }
-                val msg = err.ifBlank { "Shizuku 创建后台虚拟屏失败（请确认 Android 11+ 系统兼容）" }
-                lastError = msg
-                stop()
-                return Pair(false, msg)
+                teardownServiceConnectionLocked()
+                return Pair(null, err.ifBlank { "建立 Shizuku 视频管道失败" })
             }
 
-            virtualDisplayId = createdId
-            running.set(true)
-
+            serviceConnected.set(true)
             readerThread = Thread({
                 readPipeLoop(rFd)
             }, "CarLiveShizukuFrameReader").apply { start() }
-
-            onStateChanged()
-
-            if (!initialPackage.isNullOrBlank()) {
-                val (launchOk, launchMsg) = launchApp(initialPackage, initialAppName ?: initialPackage)
-                return if (launchOk) {
-                    Pair(true, "已通过 Shizuku 在后台虚拟屏 #$createdId 启动「${initialAppName ?: initialPackage}」")
-                } else {
-                    Pair(true, "虚拟屏 #$createdId 已就绪，但启动应用提示：$launchMsg")
-                }
-            }
-            return Pair(true, "Shizuku 后台虚拟屏 #$createdId 已就绪（切后台/锁屏不冻结）")
+            Pair(svc, "")
         } catch (t: Throwable) {
-            val msg = "Shizuku 启动后台虚拟屏异常: ${t.message ?: t.javaClass.simpleName}"
-            lastError = msg
-            stop()
-            return Pair(false, msg)
+            teardownServiceConnectionLocked()
+            Pair(null, "连接 Shizuku 服务异常: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    fun start(
+        config: CastConfig,
+        initialPackage: String? = null,
+        initialAppName: String? = null,
+        preferredWidth: Int = 1080,
+        preferredHeight: Int = 1920,
+        slotId: Int = 0
+    ): Pair<Boolean, String> {
+        return startSlot(slotId, config, initialPackage, initialAppName, preferredWidth, preferredHeight)
+    }
+
+    fun startSlot(
+        slotId: Int,
+        config: CastConfig,
+        initialPackage: String? = null,
+        initialAppName: String? = null,
+        preferredWidth: Int = 0,
+        preferredHeight: Int = 0
+    ): Pair<Boolean, String> {
+        val cleanSlot = slotId.coerceIn(0, MAX_SLOTS - 1)
+        lastConfig = config
+
+        synchronized(bindLock) {
+            val existingSlot = slotInfos[cleanSlot]
+            if (existingSlot != null && serviceConnected.get() && remoteService != null) {
+                if (preferredWidth >= 320 && preferredHeight >= 320) {
+                    updateSlotViewportHint(cleanSlot, preferredWidth, preferredHeight, isFullscreen = false)
+                }
+                if (!initialPackage.isNullOrBlank()) {
+                    return launchAppOnSlot(cleanSlot, initialPackage, initialAppName ?: initialPackage)
+                }
+                return Pair(true, "后台虚拟屏模块 #${cleanSlot + 1} 已在运行")
+            }
+
+            lastError = ""
+            val (svc, errMsg) = ensureServiceBoundLocked()
+            if (svc == null) {
+                lastError = errMsg
+                onStateChanged()
+                return Pair(false, errMsg)
+            }
+
+            val defaultW = if (cleanSlot == 0) 1080 else 960
+            val defaultH = if (cleanSlot == 0) 1920 else 720
+            val reqW = if (preferredWidth >= 320) preferredWidth else defaultW
+            val reqH = if (preferredHeight >= 320) preferredHeight else defaultH
+            val (targetW, targetH, targetDpi) = computeTargetMetrics(reqW, reqH, config.maxSide, cleanSlot > 0 && max(reqW, reqH) < 1500)
+
+            return try {
+                val createdId = svc.startSlotDisplay(cleanSlot, targetW, targetH, targetDpi, config.fps, config.quality)
+                if (createdId <= 0) {
+                    val err = try { svc.lastError } catch (_: Throwable) { "" }
+                    val msg = err.ifBlank { "Shizuku 创建后台虚拟屏失败（请确认 Android 11+ 系统兼容）" }
+                    lastError = msg
+                    if (slotInfos.isEmpty()) {
+                        teardownServiceConnectionLocked()
+                    }
+                    onStateChanged()
+                    return Pair(false, msg)
+                }
+
+                slotInfos[cleanSlot] = BgDisplaySlotInfo(
+                    slotId = cleanSlot,
+                    displayId = createdId,
+                    activePackage = "",
+                    activeAppName = "",
+                    width = targetW,
+                    height = targetH,
+                    dpi = targetDpi
+                )
+                onStateChanged()
+
+                if (!initialPackage.isNullOrBlank()) {
+                    val (launchOk, launchMsg) = launchAppOnSlot(cleanSlot, initialPackage, initialAppName ?: initialPackage)
+                    if (launchOk) {
+                        Pair(true, "已在模块 #${cleanSlot + 1}（虚拟屏 #$createdId）启动「${initialAppName ?: initialPackage}」")
+                    } else {
+                        Pair(true, "模块 #${cleanSlot + 1} 已就绪，但启动应用提示：$launchMsg")
+                    }
+                } else {
+                    Pair(true, "后台虚拟屏模块 #${cleanSlot + 1}（#$createdId）已就绪")
+                }
+            } catch (t: Throwable) {
+                val msg = "Shizuku 启动后台虚拟屏异常: ${t.message ?: t.javaClass.simpleName}"
+                lastError = msg
+                if (slotInfos.isEmpty()) teardownServiceConnectionLocked()
+                onStateChanged()
+                Pair(false, msg)
+            }
         }
     }
 
     fun launchApp(packageName: String, displayName: String = packageName): Pair<Boolean, String> {
+        return launchAppOnSlot(0, packageName, displayName)
+    }
+
+    fun launchAppOnSlot(slotId: Int, packageName: String, displayName: String = packageName): Pair<Boolean, String> {
+        val cleanSlot = slotId.coerceIn(0, MAX_SLOTS - 1)
         val svc = remoteService ?: return Pair(false, "后台虚拟屏尚未启动")
-        if (!running.get()) return Pair(false, "后台虚拟屏尚未启动")
+        val existing = slotInfos[cleanSlot] ?: return Pair(false, "后台虚拟屏模块 #${cleanSlot + 1} 尚未启动")
         if (!PKG_REGEX.matches(packageName)) return Pair(false, "非法应用包名")
 
         return try {
-            val resp = svc.launchApp(packageName) ?: "ERR:无响应"
+            val resp = svc.launchAppOnSlot(cleanSlot, packageName) ?: "ERR:无响应"
             if (resp.startsWith("OK:")) {
-                activePackage = packageName
-                activeAppName = displayName
+                slotInfos[cleanSlot] = existing.copy(
+                    activePackage = packageName,
+                    activeAppName = displayName
+                )
                 onStateChanged()
-                Pair(true, "已在后台虚拟屏 #$virtualDisplayId 切换至「$displayName」")
+                Pair(true, "已在模块 #${cleanSlot + 1} 切换至「$displayName」")
             } else {
                 val errMsg = resp.removePrefix("ERR:")
                 onToastEvent(errMsg)
@@ -283,116 +399,229 @@ class BgVirtualDisplayBridge(
         }
     }
 
-    fun injectTap(normX: Float, normY: Float, durationMs: Long) {
-        if (!running.get()) return
+    fun injectTap(normX: Float, normY: Float, durationMs: Long, slotId: Int = 0) {
+        if (!slotInfos.containsKey(slotId)) return
         try {
-            remoteService?.injectTap(normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f), durationMs.coerceIn(30L, 600L))
+            remoteService?.injectTapOnSlot(slotId, normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f), durationMs.coerceIn(30L, 1200L))
         } catch (_: Throwable) {}
     }
 
-    fun injectSwipe(points: List<Pair<Float, Float>>, durationMs: Long) {
-        if (!running.get() || points.size < 2) return
+    fun injectSwipe(points: List<Pair<Float, Float>>, durationMs: Long, slotId: Int = 0) {
+        if (!slotInfos.containsKey(slotId) || points.size < 2) return
         val limited = points.take(36)
         val xs = FloatArray(limited.size) { limited[it].first.coerceIn(0f, 1f) }
         val ys = FloatArray(limited.size) { limited[it].second.coerceIn(0f, 1f) }
         try {
-            remoteService?.injectSwipe(xs, ys, durationMs.coerceIn(60L, 1500L))
+            remoteService?.injectSwipeOnSlot(slotId, xs, ys, durationMs.coerceIn(60L, 1500L))
         } catch (_: Throwable) {}
     }
 
-    fun injectNavKey(key: String) {
-        if (!running.get()) return
+    fun injectNavKey(key: String, slotId: Int = 0) {
+        if (!slotInfos.containsKey(slotId)) return
         try {
-            remoteService?.injectNavKey(key)
+            remoteService?.injectNavKeyOnSlot(slotId, key)
         } catch (_: Throwable) {}
     }
 
     fun updateConfig(config: CastConfig) {
-        if (!running.get()) return
+        lastConfig = config
+        if (slotInfos.isEmpty()) return
         try {
-            remoteService?.updateConfig(config.fps, config.quality)
+            remoteService?.updateSlotConfig(-1, config.fps, config.quality)
         } catch (_: Throwable) {}
     }
 
-    fun updateViewportHint(vpW: Int, vpH: Int) {
-        if (!running.get()) return
-        val scale = minOf(1280f / maxOf(vpW, vpH).coerceAtLeast(1), 1f)
-        val targetW = ((vpW * scale).toInt().coerceIn(480, 1280) and 0x7FFFFFFE)
-        val targetH = ((vpH * scale).toInt().coerceIn(480, 1600) and 0x7FFFFFFE)
-        if (abs(targetW - width) < 40 && abs(targetH - height) < 40) return
-        width = targetW
-        height = targetH
-        try {
-            remoteService?.resizeDisplay(targetW, targetH, if (targetW > targetH) 240 else 280)
-        } catch (_: Throwable) {}
+    fun updateViewportHint(vpW: Int, vpH: Int, isFullscreen: Boolean = false) {
+        updateSlotViewportHint(0, vpW, vpH, isFullscreen)
     }
 
-    fun stop() {
-        val wasRunning = running.getAndSet(false)
-        val svc = remoteService
-        val conn = currentConn
-        val rFd = readPfd
+    fun updateSlotViewportHint(slotId: Int, vpW: Int, vpH: Int, isFullscreen: Boolean = false) {
+        val existing = slotInfos[slotId] ?: return
+        if (vpW < 180 || vpH < 180) return
+        val isCompactSecondary = (slotId > 0 && !isFullscreen)
+        val (targetW, targetH, targetDpi) = computeTargetMetrics(vpW, vpH, lastConfig.maxSide, isCompactSecondary)
 
-        remoteService = null
-        currentConn = null
-        readPfd = null
-        readerThread = null
-        virtualDisplayId = -1
-        activePackage = ""
-        activeAppName = ""
+        if (abs(targetW - existing.width) < 32 && abs(targetH - existing.height) < 32 && abs(targetDpi - existing.dpi) < 12) {
+            return
+        }
+        slotInfos[slotId] = existing.copy(width = targetW, height = targetH, dpi = targetDpi)
+        try {
+            remoteService?.resizeSlotDisplay(slotId, targetW, targetH, targetDpi)
+        } catch (_: Throwable) {}
+        onStateChanged()
+    }
 
-        try { svc?.stopDisplay() } catch (_: Throwable) {}
-        try { rFd?.close() } catch (_: Throwable) {}
-        if (conn != null) {
-            try { Shizuku.unbindUserService(userServiceArgs, conn, true) } catch (_: Throwable) {}
+    /**
+     * Computes sharp VirtualDisplay resolution and balanced automotive DPI.
+     * - Auto mode (maxSide == 0): allows up to 2240px long side (full HD / 2K crispness in fullscreen!).
+     * - Fixed mode (e.g., 1080p/720p): treats maxSide as short-side target (e.g., 1080p -> 1920x1080).
+     */
+    private fun computeTargetMetrics(
+        reqW: Int,
+        reqH: Int,
+        maxSideConfig: Int,
+        isCompactSecondary: Boolean
+    ): Triple<Int, Int, Int> {
+        val rawW = reqW.coerceAtLeast(320).toFloat()
+        val rawH = reqH.coerceAtLeast(320).toFloat()
+        val shortRaw = min(rawW, rawH)
+        val longRaw = max(rawW, rawH)
+
+        val maxLongCap = when {
+            isCompactSecondary -> 1360f
+            maxSideConfig <= 0 -> 2240f
+            else -> (maxSideConfig * 1.95f).coerceIn(860f, 2240f)
+        }
+        val maxShortCap = when {
+            isCompactSecondary -> 960f
+            maxSideConfig <= 0 -> 1440f
+            else -> maxSideConfig.toFloat().coerceIn(420f, 1440f)
         }
 
-        if (wasRunning) {
+        val scale = minOf(1f, maxLongCap / longRaw, maxShortCap / shortRaw)
+        val targetW = ((rawW * scale).toInt().coerceIn(420, 2240) and 0x7FFFFFFE)
+        val targetH = ((rawH * scale).toInt().coerceIn(420, 2240) and 0x7FFFFFFE)
+        val dpi = computeCrispDpi(targetW, targetH)
+        return Triple(targetW, targetH, dpi)
+    }
+
+    private fun computeCrispDpi(w: Int, h: Int): Int {
+        val shortSide = min(w, h)
+        val longSide = max(w, h)
+        return when {
+            shortSide >= 1200 -> 280
+            shortSide >= 960 -> 240 // 1920x1080 -> 1280x720 dp: razor-sharp car fullscreen!
+            shortSide >= 700 -> 210
+            longSide >= 1000 -> 196
+            else -> 176
+        }
+    }
+
+    fun stopSlot(slotId: Int) {
+        val cleanSlot = slotId.coerceIn(0, MAX_SLOTS - 1)
+        val removed = slotInfos.remove(cleanSlot)
+        latestSlotFrames[cleanSlot].set(null)
+        try { remoteService?.stopSlotDisplay(cleanSlot) } catch (_: Throwable) {}
+        if (slotInfos.isEmpty()) {
+            synchronized(bindLock) {
+                teardownServiceConnectionLocked()
+            }
+        }
+        if (removed != null) {
             onStateChanged()
         }
     }
 
+    fun stop() {
+        val hadAny = slotInfos.isNotEmpty() || serviceConnected.get()
+        slotInfos.clear()
+        for (i in 0 until MAX_SLOTS) latestSlotFrames[i].set(null)
+        synchronized(bindLock) {
+            try { remoteService?.stopAllDisplays() } catch (_: Throwable) {}
+            teardownServiceConnectionLocked()
+        }
+        if (hadAny) {
+            onStateChanged()
+        }
+    }
+
+    private fun teardownServiceConnectionLocked() {
+        serviceConnected.set(false)
+        val conn = currentConn
+        val rFd = readPfd
+        remoteService = null
+        currentConn = null
+        readPfd = null
+        readerThread = null
+        try { rFd?.close() } catch (_: Throwable) {}
+        if (conn != null) {
+            try { Shizuku.unbindUserService(userServiceArgs, conn, true) } catch (_: Throwable) {}
+        }
+    }
+
     fun toStatusJson(): JSONObject = JSONObject().apply {
-        put("active", running.get())
-        put("displayId", virtualDisplayId)
-        put("activePackage", activePackage)
-        put("activeAppName", activeAppName)
-        put("width", width)
-        put("height", height)
+        val primary = primarySlot()
+        put("active", slotInfos.isNotEmpty())
+        put("activeCount", slotInfos.size)
+        put("maxSlots", MAX_SLOTS)
+        put("displayId", primary?.displayId ?: -1)
+        put("activePackage", primary?.activePackage ?: "")
+        put("activeAppName", primary?.activeAppName ?: "")
+        put("width", primary?.width ?: 1080)
+        put("height", primary?.height ?: 1920)
         put("shizukuInstalled", isShizukuInstalled())
         put("shizukuRunning", isShizukuRunning())
         put("shizukuGranted", hasShizukuPermission())
         put("lastError", lastError)
+        val arr = JSONArray()
+        for (i in 0 until MAX_SLOTS) {
+            val info = slotInfos[i]
+            if (info != null) {
+                arr.put(info.toJson())
+            } else {
+                arr.put(JSONObject().apply {
+                    put("slotId", i)
+                    put("displayId", -1)
+                    put("active", false)
+                    put("activePackage", "")
+                    put("activeAppName", "")
+                    put("width", 0)
+                    put("height", 0)
+                    put("dpi", 0)
+                })
+            }
+        }
+        put("slots", arr)
     }
 
     private fun readPipeLoop(pfd: ParcelFileDescriptor) {
         try {
             ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
-                val dis = DataInputStream(BufferedInputStream(ins, 65536))
-                while (running.get()) {
+                val dis = DataInputStream(BufferedInputStream(ins, 131072))
+                while (serviceConnected.get()) {
                     val magic = dis.readInt()
                     if (magic != ShizukuBgCastService.MAGIC_FRM) break
+                    val slotId = dis.readInt()
                     val w = dis.readInt()
                     val h = dis.readInt()
                     val len = dis.readInt()
-                    if (w <= 0 || h <= 0 || len <= 0 || len > 8_388_608) break
+                    if (slotId !in 0 until MAX_SLOTS || w <= 0 || h <= 0 || len <= 0 || len > 12_582_912) break
                     val jpeg = ByteArray(len)
                     dis.readFully(jpeg)
-                    width = w
-                    height = h
-                    onFrameReceived(jpeg, w, h)
+
+                    val existing = slotInfos[slotId]
+                    if (existing != null && (existing.width != w || existing.height != h)) {
+                        slotInfos[slotId] = existing.copy(width = w, height = h)
+                    }
+
+                    val pkt = SlotFramePacket(
+                        id = frameSeq.incrementAndGet(),
+                        slotId = slotId,
+                        width = w,
+                        height = h,
+                        jpeg = jpeg
+                    )
+                    latestSlotFrames[slotId].set(pkt)
+                    synchronized(slotFrameSignal) {
+                        slotFrameSignal.notifyAll()
+                    }
+                    if (slotId == 0) {
+                        onPrimaryFrameReceived(jpeg, w, h)
+                    }
+                    onAnyFrameReceived(pkt)
                 }
             }
         } catch (_: Throwable) {
             // Normal close or pipe EOF
         } finally {
-            if (running.get()) {
+            if (serviceConnected.get() && slotInfos.isNotEmpty()) {
                 stop()
             }
         }
     }
 
     companion object {
+        const val MAX_SLOTS = ShizukuBgCastService.MAX_SLOTS
         const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
         private val PKG_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
     }

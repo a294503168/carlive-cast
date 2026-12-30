@@ -2197,3 +2197,521 @@ body.layout-split .toast {
 
 .pin-key:active { transform: scale(0.95); background: rgba(45, 212, 191, 0.28); }
 .pin-key.action { font-size: 1.05rem; color: var(--text-sub); }
+
+/* ==================== v2.7.0: Restored Modular Cockpit Homepage + Multi-App VirtualDisplay Modules ==================== */
+.home-top-bar,
+.home-modules-dock,
+.player-corner-hide {
+  display: none;
+}
+
+body.layout-home .cockpit-shell {
+  padding: 12px;
+  gap: 12px;
+}
+
+body.layout-home .cockpit-stage {
+  gap: 0;
+}
+
+body.layout-home .mirror-panel {
+  border-radius: 24px;
+  border: 1.5px solid var(--border);
+  box-shadow: var(--specular), var(--shadow-lg);
+}
+
+body.layout-home .split-resizer {
+  flex: 0 0 14px;
+  width: 14px;
+  margin-left: 0;
+  margin-right: 0;
+}
+
+body.layout-home .right-workspace {
+  gap: 12px;
+  container: workspace / inline-size;
+}
+
+/* Home Top Control Strip */
+body.layout-home .home-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 18px;
+  flex: 0 0 auto;
+  min-height: 52px;
+  flex-wrap: wrap;
+}
+
+.home-top-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.home-brand-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 12px rgba(45, 212, 191, 0.8);
+  flex-shrink: 0;
+}
+
+.home-top-title {
+  font-size: 1rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.home-slot-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: rgba(45, 212, 191, 0.16);
+  border: 1px solid var(--border-strong);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.home-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.home-bar-btn {
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.home-bar-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--pill-hover);
+}
+
+.home-bar-btn.accent {
+  background: rgba(45, 212, 191, 0.18);
+  border-color: var(--border-strong);
+  color: var(--accent);
+}
+
+.home-bar-btn.active {
+  background: linear-gradient(145deg, var(--accent), var(--accent-strong));
+  border-color: transparent;
+  color: #051318;
+}
+
+[data-theme="light"] .home-bar-btn.active { color: #ffffff; }
+
+/* Home Player Space (Retained on Homepage & Hideable!) */
+body.layout-home .player-panel {
+  flex: 0.92 1 0;
+  min-height: 170px;
+  border-radius: 24px;
+  border: 1.5px solid var(--border);
+  box-shadow: var(--specular), var(--shadow-lg);
+}
+
+body.layout-home .player-corner-hide {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 20;
+  min-height: 34px;
+  padding: 5px 12px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-sub);
+  cursor: pointer;
+  opacity: 0.82;
+  transition: opacity 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+body.layout-home.stage-video .player-corner-hide {
+  display: none;
+}
+
+body.layout-home .player-corner-hide:hover {
+  opacity: 1;
+  border-color: var(--border-strong);
+  color: var(--accent);
+}
+
+body.layout-home.home-player-hidden .player-panel {
+  display: none !important;
+}
+
+body.layout-home .clock-time {
+  font-size: clamp(28px, calc(clamp(44px, 5vw, 82px) * var(--clock-scale, 1)), 140px);
+}
+
+body.layout-home .clock-meta {
+  font-size: clamp(11px, calc(clamp(13px, 1.2vw, 17px) * var(--clock-scale, 1)), 28px);
+}
+
+body.layout-home .video-control-bar {
+  padding: 8px 12px;
+  gap: 6px;
+}
+
+body.layout-home .video-control-bar .volume-group { display: none; }
+
+/* Multi-App Streaming Modules Grid on Homepage */
+body.layout-home .home-modules-dock {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  flex: 1.08 1 0;
+  min-height: 220px;
+}
+
+body.layout-home.home-three-slots .home-modules-dock {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+body.layout-home.home-player-hidden .home-modules-dock {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+@container workspace (max-width: 620px) {
+  body.layout-home .home-modules-dock,
+  body.layout-home.home-three-slots .home-modules-dock {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+.slot-module-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 22px;
+  overflow: hidden;
+  border: 1.5px solid var(--border);
+  box-shadow: var(--specular), var(--shadow-lg);
+}
+
+.slot-module-card.is-live {
+  border-color: var(--border-strong);
+  background: #02050a;
+}
+
+/* Fullscreen HD Zoom for ANY Secondary Homepage Module Slot! */
+.slot-module-card.is-zoomed {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 75 !important;
+  border-radius: 0 !important;
+  border: none !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  background: #000000 !important;
+}
+
+.slot-idle-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  height: 100%;
+  min-height: 0;
+}
+
+.slot-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.slot-head-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.slot-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(45, 212, 191, 0.18);
+  border: 1px solid var(--border-strong);
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.slot-head-sub {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slot-quick-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 8px;
+  align-content: start;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
+.slot-app-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 8px 4px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--text);
+  cursor: pointer;
+  min-width: 0;
+  transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.slot-app-chip:hover {
+  border-color: var(--border-strong);
+  background: rgba(45, 212, 191, 0.14);
+}
+
+.slot-app-chip:active { transform: scale(0.95); }
+
+.slot-app-icon-wrap {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #fff;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.slot-app-icon-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.slot-app-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-sub);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+/* Live VirtualDisplay Module Surface & Floating HUD */
+.slot-live-view {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: #000;
+}
+
+.slot-live-hud {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  pointer-events: none;
+  opacity: 0.92;
+  transition: opacity 0.22s ease;
+}
+
+.slot-live-hud > * { pointer-events: auto; }
+
+.slot-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  min-width: 0;
+  max-width: 55%;
+}
+
+.slot-live-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slot-live-res {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.slot-live-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.slot-mini-btn {
+  min-height: 32px;
+  min-width: 32px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--pill-bg);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  transition: all 0.14s ease;
+}
+
+.slot-mini-btn:hover { border-color: var(--border-strong); background: var(--pill-hover); }
+.slot-mini-btn.accent { color: var(--accent); border-color: var(--border-strong); }
+.slot-mini-btn.danger { color: #fca5a5; border-color: rgba(248, 113, 113, 0.5); }
+
+.slot-live-viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: #000;
+  touch-action: none;
+}
+
+.slot-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.slot-ripple-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 12;
+}
+
+/* CarLink Modal: Multi-Slot Target & All-App Search/Pin UI */
+.carlink-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.carlink-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.carlink-tabs .mini-pill-btn.active {
+  background: var(--accent);
+  color: #051318;
+  border-color: transparent;
+}
+
+[data-theme="light"] .carlink-tabs .mini-pill-btn.active { color: #fff; }
+
+.app-search-input {
+  flex: 1 1 200px;
+  max-width: 320px;
+  min-height: 40px;
+  padding: 6px 14px;
+}
+
+.carlink-app-tile {
+  position: relative;
+}
+
+.carlink-icon {
+  overflow: hidden;
+}
+
+.carlink-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.carlink-pin-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  min-width: 28px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text-sub);
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+  z-index: 3;
+}
+
+.carlink-pin-btn.pinned {
+  background: rgba(45, 212, 191, 0.25);
+  border-color: var(--border-strong);
+  color: var(--accent);
+}

@@ -10,6 +10,7 @@ data class RuntimeSnapshot(
     val port: Int,
     val mirrorActive: Boolean,
     val bgCastActive: Boolean,
+    val bgActiveSlotCount: Int,
     val bgDisplayId: Int,
     val bgActiveAppName: String,
     val bgActivePackage: String,
@@ -63,11 +64,16 @@ object CastRuntime {
         )
         bgVirtualDisplay = BgVirtualDisplayBridge(
             context = appCtx,
-            onFrameReceived = { jpeg, w, h ->
+            onPrimaryFrameReceived = { jpeg, w, h ->
                 captureEngine.publishExternalFrame(jpeg, w, h)
             },
+            onAnyFrameReceived = { _ ->
+                synchronized(captureEngine.frameSignal) {
+                    captureEngine.frameSignal.notifyAll()
+                }
+            },
             onStateChanged = {
-                if (!bgVirtualDisplay.isRunning) {
+                if (!bgVirtualDisplay.isSlotRunning(0)) {
                     captureEngine.clearExternalFrames()
                 }
                 if (::server.isInitialized && server.isRunning) {
@@ -145,18 +151,24 @@ object CastRuntime {
     fun startBgVirtualDisplay(
         context: Context,
         packageName: String? = null,
-        appName: String? = null
+        appName: String? = null,
+        slotId: Int = 0,
+        preferredWidth: Int = 0,
+        preferredHeight: Int = 0
     ): Pair<Boolean, String> {
         init(context)
         ensureServerStarted(context)
-        // Stop foreground screen capture cleanly so frames never clash
-        if (captureEngine.isRunning) {
+        // Stop foreground screen capture only when replacing primary Slot 0 so secondary slots can coexist!
+        if (slotId == 0 && captureEngine.isRunning) {
             captureEngine.stop()
         }
-        val res = bgVirtualDisplay.start(
+        val res = bgVirtualDisplay.startSlot(
+            slotId = slotId,
             config = settings.config,
             initialPackage = packageName,
-            initialAppName = appName
+            initialAppName = appName,
+            preferredWidth = preferredWidth,
+            preferredHeight = preferredHeight
         )
         if (res.first) {
             CastForegroundService.ensureKeepAlive(context)
@@ -165,10 +177,26 @@ object CastRuntime {
         return res
     }
 
+    fun stopBgVirtualDisplaySlot(slotId: Int) {
+        if (!initialized) return
+        bgVirtualDisplay.stopSlot(slotId)
+        if (slotId == 0) {
+            captureEngine.clearExternalFrames()
+        }
+        notifyListeners()
+    }
+
     fun stopBgVirtualDisplay() {
         if (!initialized) return
         bgVirtualDisplay.stop()
         captureEngine.clearExternalFrames()
+        notifyListeners()
+    }
+
+    fun notifyAppsChanged() {
+        if (initialized && server.isRunning) {
+            server.broadcastJson(JSONObject().put("type", "apps_updated"))
+        }
         notifyListeners()
     }
 
@@ -290,18 +318,20 @@ object CastRuntime {
 
     fun currentSnapshot(): RuntimeSnapshot {
         val bgRunning = bgVirtualDisplay.isRunning
+        val primaryBg = bgVirtualDisplay.isSlotRunning(0)
         return RuntimeSnapshot(
             serverRunning = server.isRunning,
             port = server.boundPort,
-            mirrorActive = captureEngine.isRunning || bgRunning,
+            mirrorActive = captureEngine.isRunning || primaryBg,
             bgCastActive = bgRunning,
+            bgActiveSlotCount = bgVirtualDisplay.activeSlotCount,
             bgDisplayId = bgVirtualDisplay.virtualDisplayId,
             bgActiveAppName = bgVirtualDisplay.activeAppName,
             bgActivePackage = bgVirtualDisplay.activePackage,
             touchControlEnabled = CarTouchAccessibilityService.isEnabled || bgRunning,
             clientCount = server.connectedClientCount,
-            captureWidth = if (bgRunning) bgVirtualDisplay.width else captureEngine.captureWidth,
-            captureHeight = if (bgRunning) bgVirtualDisplay.height else captureEngine.captureHeight,
+            captureWidth = if (primaryBg) bgVirtualDisplay.width else captureEngine.captureWidth,
+            captureHeight = if (primaryBg) bgVirtualDisplay.height else captureEngine.captureHeight,
             config = settings.config,
             dlna = dlnaReceiver.getStatusSnapshot(),
             pinEnabled = settings.pinEnabled,

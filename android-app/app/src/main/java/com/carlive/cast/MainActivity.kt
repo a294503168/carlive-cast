@@ -330,11 +330,14 @@ class MainActivity : AppCompatActivity() {
 
         btnToggleBgCast.setOnClickListener {
             if (CastRuntime.bgVirtualDisplay.isRunning) {
-                CastRuntime.stopBgVirtualDisplay()
-                Toast.makeText(this, "已销毁后台虚拟屏并释放资源", Toast.LENGTH_SHORT).show()
+                showRunningBgSlotsDialog()
             } else {
-                showBgCastAppPickerDialog()
+                showBgCastAppPickerDialog(slotId = 0)
             }
+        }
+
+        findViewById<MaterialButton>(R.id.btnAddStreamApp).setOnClickListener {
+            showAddCustomAppsDialog()
         }
 
         btnShizukuAuth.setOnClickListener {
@@ -499,26 +502,68 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
-    private fun showBgCastAppPickerDialog() {
+    private fun showRunningBgSlotsDialog() {
+        val vd = CastRuntime.bgVirtualDisplay
+        val items = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+
+        // Offer starting a new concurrent app in the next free slot (up to 4 slots)
+        val freeSlot = (0 until com.carlive.cast.vdisplay.BgVirtualDisplayBridge.MAX_SLOTS)
+            .firstOrNull { !vd.isSlotRunning(it) }
+        if (freeSlot != null) {
+            items.add("+ 再添加流转一个 App（模块 #${freeSlot + 1}）")
+            actions.add { showBgCastAppPickerDialog(slotId = freeSlot) }
+        }
+
+        for (slotId in 0 until com.carlive.cast.vdisplay.BgVirtualDisplayBridge.MAX_SLOTS) {
+            val info = vd.getSlotInfo(slotId) ?: continue
+            val name = info.activeAppName.ifBlank { "虚拟屏 #${info.displayId}" }
+            items.add("切换模块 #${slotId + 1} 应用（当前：$name ${info.width}×${info.height}）")
+            actions.add { showBgCastAppPickerDialog(slotId = slotId) }
+            items.add("停止模块 #${slotId + 1}（$name）")
+            actions.add {
+                CastRuntime.stopBgVirtualDisplaySlot(slotId)
+                Toast.makeText(this, "已停止模块 #${slotId + 1}", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        items.add("停止全部后台流转")
+        actions.add {
+            CastRuntime.stopBgVirtualDisplay()
+            Toast.makeText(this, "已停止全部后台虚拟屏并释放资源", Toast.LENGTH_SHORT).show()
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("后台多应用流转管理（运行中 ${vd.activeSlotCount} 个）")
+            .setItems(items.toTypedArray()) { _, which -> actions.getOrNull(which)?.invoke() }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun showBgCastAppPickerDialog(slotId: Int = 0) {
         val vd = CastRuntime.bgVirtualDisplay
         if (!vd.hasShizukuPermission()) {
             handleShizukuAuthClick()
             return
         }
-        val installed = CarLinkLauncher.scanApps(this).filter { it.installed && it.id != "carwith" }
-        val labels = installed.map { "${it.name}（后台独立运行）" }.toMutableList()
-        labels.add("仅启动空白后台虚拟屏（随后在车机选应用）")
+        val installed = CarLinkLauncher.scanApps(this, CastRuntime.settings).filter { it.installed && it.id != "carwith" }
+        val labels = installed.map {
+            val tag = if (it.pinned) "★ 已添加" else "后台流转"
+            "${it.name}（$tag）"
+        }.toMutableList()
+        labels.add("仅启动空白后台虚拟屏（随后在车机首页模块选应用）")
 
         AlertDialog.Builder(this)
-            .setTitle("选择要后台流转的应用（Shizuku 虚拟屏）")
+            .setTitle("选择流转应用 → 模块 #${slotId + 1}（Shizuku 虚拟屏）")
             .setItems(labels.toTypedArray()) { _, which ->
                 val targetApp = installed.getOrNull(which)
-                Toast.makeText(this, "正在通过 Shizuku 启动后台虚拟屏…", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "正在模块 #${slotId + 1} 启动后台虚拟屏…", Toast.LENGTH_SHORT).show()
                 Thread {
                     val (ok, msg) = CastRuntime.startBgVirtualDisplay(
                         context = this,
                         packageName = targetApp?.packageName,
-                        appName = targetApp?.name ?: "后台虚拟屏"
+                        appName = targetApp?.name ?: "后台虚拟屏",
+                        slotId = slotId
                     )
                     runOnUiThread {
                         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -528,7 +573,77 @@ class MainActivity : AppCompatActivity() {
                     }
                 }.start()
             }
-            .setNeutralButton("打开 Shizuku") { _, _ -> vd.openShizukuApp(this) }
+            .setNeutralButton("+ 添加更多App") { _, _ -> showAddCustomAppsDialog() }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showAddCustomAppsDialog() {
+        val allApps = CarLinkLauncher.scanAllLaunchableApps(this, CastRuntime.settings)
+            .filter { it.id != "carwith" }
+        if (allApps.isEmpty()) {
+            Toast.makeText(this, "未读取到本机其他应用，请在系统权限中允许「获取应用列表」", Toast.LENGTH_LONG).show()
+            return
+        }
+        val selectedPkgs = CastRuntime.settings.getCustomStreamApps().toMutableSet()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(4))
+        }
+        val etSearch = EditText(this).apply {
+            hint = "搜索应用名或包名（共 ${allApps.size} 个应用）"
+            setSingleLine(true)
+        }
+        val listView = android.widget.ListView(this).apply {
+            choiceMode = android.widget.ListView.CHOICE_MODE_MULTIPLE
+        }
+        container.addView(etSearch)
+        container.addView(
+            listView,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(360)).apply {
+                topMargin = dp(8)
+            }
+        )
+
+        var filtered = allApps
+        fun bindFiltered(query: String) {
+            val q = query.trim().lowercase()
+            filtered = if (q.isEmpty()) {
+                allApps
+            } else {
+                allApps.filter { it.name.lowercase().contains(q) || it.packageName.lowercase().contains(q) }
+            }
+            val names = filtered.map { "${it.name}  (${it.packageName})" }
+            listView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_multiple_choice, names)
+            filtered.forEachIndexed { idx, app ->
+                listView.setItemChecked(idx, selectedPkgs.contains(app.packageName))
+            }
+        }
+        bindFiltered("")
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val app = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            if (listView.isItemChecked(position)) selectedPkgs.add(app.packageName)
+            else selectedPkgs.remove(app.packageName)
+        }
+
+        etSearch.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                bindFiltered(s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle("添加可流转应用（同步到车机首页）")
+            .setView(container)
+            .setPositiveButton("保存已选") { _, _ ->
+                CastRuntime.settings.setCustomStreamApps(selectedPkgs.toList())
+                refreshCarLinkApps()
+                CastRuntime.notifyAppsChanged()
+                Toast.makeText(this, "已保存 ${selectedPkgs.size} 个自定义流转应用，车机首页已同步", Toast.LENGTH_SHORT).show()
+            }
             .setNegativeButton("取消", null)
             .show()
     }
@@ -638,11 +753,12 @@ class MainActivity : AppCompatActivity() {
 
         if (snap.bgCastActive) {
             val appLabel = snap.bgActiveAppName.ifBlank { "独立虚拟屏 #${snap.bgDisplayId}" }
-            tvCastStateTitle.text = "后台流转中 · $appLabel"
-            tvCastStateSub.text = "Shizuku 虚拟屏 ${snap.captureWidth}×${snap.captureHeight} · 锁屏/切后台不冻结"
-            btnToggleBgCast.text = "停止后台流转"
+            val multiTag = if (snap.bgActiveSlotCount > 1) "等 ${snap.bgActiveSlotCount} 个应用" else ""
+            tvCastStateTitle.text = "后台流转中 · $appLabel $multiTag".trim()
+            tvCastStateSub.text = "Shizuku 多屏 (${snap.bgActiveSlotCount}/4) · ${snap.captureWidth}×${snap.captureHeight} · 防冻结"
+            btnToggleBgCast.text = "管理流转(${snap.bgActiveSlotCount}屏)"
             btnToggleBgCast.setTextColor(coral)
-            tvBgCastHint.text = "Shizuku 虚拟屏 #${snap.bgDisplayId} 运行中（匿名内核管道 · 零端口）"
+            tvBgCastHint.text = "Shizuku 虚拟屏运行中（${snap.bgActiveSlotCount} 路并发 · 匿名内核管道）"
             tvBgCastHint.setTextColor(green)
         } else {
             btnToggleBgCast.text = "后台流转(防冻结)"
@@ -857,18 +973,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshCarLinkApps() {
-        val installed = CarLinkLauncher.scanApps(this).filter { it.installed }
+        val installed = CarLinkLauncher.scanApps(this, CastRuntime.settings).filter { it.installed }
         chipGroupCarLinkApps.removeAllViews()
 
         if (installed.isEmpty()) {
-            tvCarLinkAppsHint.text = "车联快捷拉起（暂未检测到 CarLife+/CarWith/高德等应用）"
+            tvCarLinkAppsHint.text = "流转应用快捷栏（点右侧「+ 添加App」加入任意手机应用）"
             return
         }
 
-        tvCarLinkAppsHint.text = "车联与导航快捷拉起（已装 ${installed.size} 个，点击启动）"
+        val customCount = installed.count { it.pinned }
+        tvCarLinkAppsHint.text = if (customCount > 0) {
+            "流转与车联应用（共 ${installed.size} 个 · 已添 $customCount 个）"
+        } else {
+            "流转与车联应用（已装 ${installed.size} 个，点击流转/打开）"
+        }
         installed.forEach { app ->
             val chip = Chip(this).apply {
-                text = app.name
+                text = if (app.pinned) "★ ${app.name}" else app.name
                 isCheckable = false
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
                 chipBackgroundColor = ColorStateList.valueOf(ContextCompat.getColor(this@MainActivity, R.color.bg_input))
@@ -876,13 +997,37 @@ class MainActivity : AppCompatActivity() {
                 chipStrokeColor = ColorStateList.valueOf(
                     ContextCompat.getColor(
                         this@MainActivity,
-                        if (app.category == "carlink") R.color.border_accent else R.color.border_subtle
+                        if (app.pinned || app.category == "carlink") R.color.border_accent else R.color.border_subtle
                     )
                 )
                 setOnClickListener {
-                    val (ok, msg) = CarLinkLauncher.launchApp(this@MainActivity, app.packageName)
-                    if (!ok) {
-                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                    if (CastRuntime.bgVirtualDisplay.hasShizukuPermission() && app.id != "carwith") {
+                        val freeSlot = (0 until com.carlive.cast.vdisplay.BgVirtualDisplayBridge.MAX_SLOTS)
+                            .firstOrNull { !CastRuntime.bgVirtualDisplay.isSlotRunning(it) } ?: 0
+                        Toast.makeText(this@MainActivity, "正在模块 #${freeSlot + 1} 后台流转「${app.name}」…", Toast.LENGTH_SHORT).show()
+                        Thread {
+                            val (_, msg) = CastRuntime.startBgVirtualDisplay(
+                                context = this@MainActivity,
+                                packageName = app.packageName,
+                                appName = app.name,
+                                slotId = freeSlot
+                            )
+                            runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show() }
+                        }.start()
+                    } else {
+                        val (ok, msg) = CarLinkLauncher.launchApp(this@MainActivity, app.packageName)
+                        if (!ok) {
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                if (app.pinned) {
+                    setOnLongClickListener {
+                        CastRuntime.settings.removeCustomStreamApp(app.packageName)
+                        refreshCarLinkApps()
+                        CastRuntime.notifyAppsChanged()
+                        Toast.makeText(this@MainActivity, "已从自定义流转移除：${app.name}", Toast.LENGTH_SHORT).show()
+                        true
                     }
                 }
             }

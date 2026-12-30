@@ -717,6 +717,22 @@
                     android:textStyle="bold" />
 
                 <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnAddStreamApp"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="6dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="+ 添加App"
+                    android:textColor="@color/accent_mint"
+                    android:textSize="11sp"
+                    app:cornerRadius="15dp"
+                    app:strokeColor="@color/border_accent" />
+
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnMiuiBgPopup"
                     style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                     android:layout_width="wrap_content"

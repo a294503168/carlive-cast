@@ -7,16 +7,22 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.provider.Settings
+import android.util.LruCache
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 data class CarLinkAppSpec(
     val id: String,
@@ -37,7 +43,8 @@ data class ResolvedCarLinkApp(
     val accentHex: String,
     val iconText: String,
     val packageName: String,
-    val installed: Boolean
+    val installed: Boolean,
+    val pinned: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -48,6 +55,10 @@ data class ResolvedCarLinkApp(
         put("iconText", iconText)
         put("packageName", packageName)
         put("installed", installed)
+        put("pinned", pinned)
+        if (installed) {
+            put("iconUrl", "/api/apps/icon?pkg=$packageName")
+        }
     }
 }
 
@@ -256,8 +267,123 @@ object CarLinkLauncher {
             accentHex = "#E2E8F0",
             iconText = "抖",
             candidatePackages = listOf("com.ss.android.ugc.aweme")
+        ),
+        CarLinkAppSpec(
+            id = "kuwo",
+            name = "酷我音乐",
+            subtitle = "无损车载音乐",
+            category = "media",
+            accentHex = "#F59E0B",
+            iconText = "酷",
+            candidatePackages = listOf("cn.kuwo.kwmusiccar", "cn.kuwo.player")
+        ),
+        CarLinkAppSpec(
+            id = "tencentvideo",
+            name = "腾讯视频",
+            subtitle = "热播剧集与电影",
+            category = "media",
+            accentHex = "#F97316",
+            iconText = "腾",
+            candidatePackages = listOf("com.tencent.qqlive")
+        ),
+        CarLinkAppSpec(
+            id = "iqiyi",
+            name = "爱奇艺",
+            subtitle = "高清影视综艺",
+            category = "media",
+            accentHex = "#22C55E",
+            iconText = "奇",
+            candidatePackages = listOf("com.qiyi.video")
+        ),
+        CarLinkAppSpec(
+            id = "youku",
+            name = "优酷视频",
+            subtitle = "剧集与动漫",
+            category = "media",
+            accentHex = "#0EA5E9",
+            iconText = "优",
+            candidatePackages = listOf("com.youku.phone")
+        ),
+        CarLinkAppSpec(
+            id = "mangotv",
+            name = "芒果 TV",
+            subtitle = "热门综艺与剧集",
+            category = "media",
+            accentHex = "#FB923C",
+            iconText = "芒",
+            candidatePackages = listOf("com.hunantv.imgo.activity")
+        ),
+        CarLinkAppSpec(
+            id = "kuaishou",
+            name = "快手",
+            subtitle = "短视频与直播",
+            category = "media",
+            accentHex = "#F97316",
+            iconText = "快",
+            candidatePackages = listOf("com.smile.gifmaker", "com.kuaishou.nebula")
+        ),
+        CarLinkAppSpec(
+            id = "wechat",
+            name = "微信",
+            subtitle = "即时通讯与语音",
+            category = "social",
+            accentHex = "#10B981",
+            iconText = "微",
+            candidatePackages = listOf("com.tencent.mm")
+        ),
+        CarLinkAppSpec(
+            id = "qq",
+            name = "QQ",
+            subtitle = "聊天与语音通话",
+            category = "social",
+            accentHex = "#38BDF8",
+            iconText = "QQ",
+            candidatePackages = listOf("com.tencent.mobileqq")
+        ),
+        CarLinkAppSpec(
+            id = "xiaohongshu",
+            name = "小红书",
+            subtitle = "出行攻略与图文",
+            category = "social",
+            accentHex = "#EF4444",
+            iconText = "红",
+            candidatePackages = listOf("com.xingin.xhs")
+        ),
+        CarLinkAppSpec(
+            id = "weibo",
+            name = "微博",
+            subtitle = "实时热搜资讯",
+            category = "social",
+            accentHex = "#F59E0B",
+            iconText = "微",
+            candidatePackages = listOf("com.sina.weibo")
+        ),
+        CarLinkAppSpec(
+            id = "didi",
+            name = "滴滴出行",
+            subtitle = "车主与出行服务",
+            category = "nav",
+            accentHex = "#F97316",
+            iconText = "滴",
+            candidatePackages = listOf("com.sdu.didi.psnger")
+        ),
+        CarLinkAppSpec(
+            id = "dongchedi",
+            name = "懂车帝",
+            subtitle = "汽车资讯与车友",
+            category = "carlink",
+            accentHex = "#EAB308",
+            iconText = "懂",
+            candidatePackages = listOf("com.ss.android.auto")
         )
     )
+
+    private val PALETTE_COLORS = listOf(
+        "#2DD4BF", "#38BDF8", "#3B82F6", "#6366F1", "#8B5CF6",
+        "#EC4899", "#F43F5E", "#F97316", "#F59E0B", "#10B981", "#14B8A6", "#0EA5E9"
+    )
+
+    private val iconCache = LruCache<String, ByteArray>(96)
 
     fun isXiaomiDevice(): Boolean {
         val m = (Build.MANUFACTURER ?: "").lowercase()
@@ -313,10 +439,44 @@ object CarLinkLauncher {
         return false
     }
 
-    fun scanApps(context: Context): List<ResolvedCarLinkApp> {
-        val pm = context.applicationContext.packageManager
-        return CURATED_APPS.map { spec ->
+    fun scanApps(context: Context, settings: CastSettings? = null): List<ResolvedCarLinkApp> {
+        val appCtx = context.applicationContext
+        val pm = appCtx.packageManager
+        val customPkgs = (settings ?: CastSettings(appCtx)).getCustomStreamApps()
+        val customSet = customPkgs.toSet()
+
+        val result = mutableListOf<ResolvedCarLinkApp>()
+        val coveredPkgs = HashSet<String>()
+
+        // 1. User-added custom apps ALWAYS come first (in user's added order)
+        for (pkg in customPkgs) {
+            if (!isPackageInstalled(pm, pkg)) continue
+            val curated = CURATED_APPS.firstOrNull { it.candidatePackages.contains(pkg) }
+            val label = curated?.name ?: loadAppLabel(pm, pkg)
+            val iconText = curated?.iconText ?: deriveIconText(label)
+            val accent = curated?.accentHex ?: pickAccentColor(pkg)
+            result.add(
+                ResolvedCarLinkApp(
+                    id = curated?.id ?: "custom_$pkg",
+                    name = label,
+                    subtitle = "已添加流转",
+                    category = curated?.category ?: "custom",
+                    accentHex = accent,
+                    iconText = iconText,
+                    packageName = pkg,
+                    installed = true,
+                    pinned = true
+                )
+            )
+            coveredPkgs.add(pkg)
+        }
+
+        // 2. Curated apps (skip duplicates already included in user-added list)
+        val curatedResolved = CURATED_APPS.mapNotNull { spec ->
             val matchedPkg = spec.candidatePackages.firstOrNull { isPackageInstalled(pm, it) }
+            val pkg = matchedPkg ?: spec.candidatePackages.first()
+            if (coveredPkgs.contains(pkg)) return@mapNotNull null
+            if (matchedPkg != null) coveredPkgs.add(matchedPkg)
             ResolvedCarLinkApp(
                 id = spec.id,
                 name = spec.name,
@@ -324,16 +484,144 @@ object CarLinkLauncher {
                 category = spec.category,
                 accentHex = spec.accentHex,
                 iconText = spec.iconText,
-                packageName = matchedPkg ?: spec.candidatePackages.first(),
-                installed = matchedPkg != null
+                packageName = pkg,
+                installed = matchedPkg != null,
+                pinned = customSet.contains(pkg)
             )
         }.sortedWith(compareByDescending<ResolvedCarLinkApp> { it.installed }.thenBy { categoryRank(it.category) })
+
+        result.addAll(curatedResolved)
+        return result
     }
 
-    fun scanAppsJson(context: Context): JSONArray {
+    fun scanAppsJson(context: Context, settings: CastSettings? = null): JSONArray {
         val arr = JSONArray()
-        scanApps(context).forEach { arr.put(it.toJson()) }
+        scanApps(context, settings).forEach { arr.put(it.toJson()) }
         return arr
+    }
+
+    /**
+     * Discovers ALL installed launchable apps on the phone (via MAIN + LAUNCHER intent query)
+     * so users can pick and add ANY phone app to their streamable list.
+     */
+    fun scanAllLaunchableApps(context: Context, settings: CastSettings? = null): List<ResolvedCarLinkApp> {
+        val appCtx = context.applicationContext
+        val pm = appCtx.packageManager
+        val selfPkg = appCtx.packageName
+        val customPkgs = (settings ?: CastSettings(appCtx)).getCustomStreamApps()
+        val customOrder = customPkgs.withIndex().associate { it.value to it.index }
+        val curatedByPkg = mutableMapOf<String, CarLinkAppSpec>()
+        CURATED_APPS.forEach { spec ->
+            spec.candidatePackages.forEach { pkg -> curatedByPkg[pkg] = spec }
+        }
+
+        val byPkg = LinkedHashMap<String, ResolvedCarLinkApp>()
+        try {
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launcherIntent, 0)
+            }
+            for (ri in resolved) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                if (pkg == selfPkg || byPkg.containsKey(pkg)) continue
+                val curated = curatedByPkg[pkg]
+                val rawLabel = try { ri.loadLabel(pm)?.toString()?.trim() } catch (_: Throwable) { null }
+                val label = rawLabel?.takeIf { it.isNotEmpty() } ?: curated?.name ?: pkg.substringAfterLast('.')
+                val isPinned = customOrder.containsKey(pkg)
+                byPkg[pkg] = ResolvedCarLinkApp(
+                    id = curated?.id ?: "app_$pkg",
+                    name = label,
+                    subtitle = if (isPinned) "已添加流转" else (curated?.subtitle ?: pkg),
+                    category = curated?.category ?: "installed",
+                    accentHex = curated?.accentHex ?: pickAccentColor(pkg),
+                    iconText = curated?.iconText ?: deriveIconText(label),
+                    packageName = pkg,
+                    installed = true,
+                    pinned = isPinned
+                )
+            }
+        } catch (_: Throwable) {}
+
+        // Also ensure installed curated/custom apps without a standard launcher icon (like CarWith) are included
+        for (app in scanApps(appCtx, settings)) {
+            if (app.installed && !byPkg.containsKey(app.packageName) && app.packageName != selfPkg) {
+                byPkg[app.packageName] = app
+            }
+        }
+
+        return byPkg.values.sortedWith(
+            compareByDescending<ResolvedCarLinkApp> { it.pinned }
+                .thenBy { customOrder[it.packageName] ?: Int.MAX_VALUE }
+                .thenByDescending { curatedByPkg.containsKey(it.packageName) }
+                .thenBy { it.name.lowercase() }
+        )
+    }
+
+    fun scanAllLaunchableAppsJson(context: Context, settings: CastSettings? = null): JSONArray {
+        val arr = JSONArray()
+        scanAllLaunchableApps(context, settings).forEach { arr.put(it.toJson()) }
+        return arr
+    }
+
+    fun getAppIconPng(context: Context, packageName: String): ByteArray? {
+        if (packageName.isBlank()) return null
+        iconCache.get(packageName)?.let { return it }
+        return try {
+            val pm = context.applicationContext.packageManager
+            val drawable = pm.getApplicationIcon(packageName)
+            val size = 72
+            val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null &&
+                drawable.bitmap.width <= 96 && drawable.bitmap.height <= 96
+            ) {
+                drawable.bitmap
+            } else {
+                Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { canvasBmp ->
+                    val canvas = Canvas(canvasBmp)
+                    drawable.setBounds(0, 0, size, size)
+                    drawable.draw(canvas)
+                }
+            }
+            val bos = ByteArrayOutputStream(4096)
+            bmp.compress(Bitmap.CompressFormat.PNG, 90, bos)
+            if (drawable !is BitmapDrawable || drawable.bitmap !== bmp) {
+                bmp.recycle()
+            }
+            val bytes = bos.toByteArray()
+            iconCache.put(packageName, bytes)
+            bytes
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun loadAppLabel(pm: PackageManager, packageName: String): String {
+        return try {
+            val ai = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(packageName, 0)
+            }
+            pm.getApplicationLabel(ai)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: packageName.substringAfterLast('.')
+        } catch (_: Throwable) {
+            packageName.substringAfterLast('.')
+        }
+    }
+
+    private fun deriveIconText(label: String): String {
+        val clean = label.trim()
+        if (clean.isEmpty()) return "A"
+        val first = clean[0]
+        return if (first.code > 127) first.toString() else clean.take(2).uppercase()
+    }
+
+    private fun pickAccentColor(pkg: String): String {
+        val idx = abs(pkg.hashCode()) % PALETTE_COLORS.size
+        return PALETTE_COLORS[idx]
     }
 
     fun launchApp(context: Context, packageName: String): Pair<Boolean, String> {
@@ -611,8 +899,11 @@ object CarLinkLauncher {
     }
 
     private fun categoryRank(category: String): Int = when (category) {
-        "carlink" -> 0
+        "custom" -> 0
         "nav" -> 1
-        else -> 2
+        "media" -> 2
+        "social" -> 3
+        "carlink" -> 4
+        else -> 5
     }
 }

@@ -8,7 +8,7 @@
   <script src="vendor/hls.min.js" defer></script>
   <script src="app.js" defer></script>
 </head>
-<body class="layout-split stage-wallpaper">
+<body class="layout-home stage-wallpaper">
   <!-- Ambient cockpit backdrop (obsidian-teal night / ceramic-white day) -->
   <div class="ambient-bg" aria-hidden="true">
     <div class="ambient-orb orb-teal"></div>
@@ -50,7 +50,15 @@
     </div>
 
     <nav class="rail-nav" aria-label="座舱视图切换">
-      <button class="rail-btn active" data-layout="split" title="左贴边手机镜像 + 右侧壁纸/视频">
+      <button class="rail-btn active" data-layout="home" title="模块化座舱首页（多应用并行流转 + 可隐藏播放空间）">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="18" rx="2"></rect>
+          <rect x="13" y="3" width="8" height="8" rx="2"></rect>
+          <rect x="13" y="14" width="8" height="7" rx="2"></rect>
+        </svg>
+        <span>首页</span>
+      </button>
+      <button class="rail-btn" data-layout="split" title="左贴边手机镜像 + 右侧壁纸/视频">
         <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
           <line x1="9.5" y1="4" x2="9.5" y2="20"></line>
@@ -128,6 +136,14 @@
             <span id="mirrorMetrics" class="metrics-text"></span>
           </div>
           <div class="mirror-top-actions">
+            <button id="btnMirrorPickApp" class="round-glass-btn" title="选择/切换左侧流转应用" aria-label="选择左侧流转应用">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7" rx="1.8"></rect>
+                <rect x="14" y="3" width="7" height="7" rx="1.8"></rect>
+                <rect x="3" y="14" width="7" height="7" rx="1.8"></rect>
+                <path d="M17.5 14v7M14 17.5h7"></path>
+              </svg>
+            </button>
             <button id="btnMirrorFloatTop" class="round-glass-btn" title="切换自由浮窗 / 停靠" aria-label="自由浮窗">
               <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="3" width="18" height="18" rx="3"></rect>
@@ -219,7 +235,8 @@
                 </div>
               </div>
               <div class="standby-actions">
-                <button id="btnReconnectMirror" class="primary-pill-btn">重新连接</button>
+                <button id="btnStandbyPickBgApp" class="primary-pill-btn">⚡ 选App后台流转</button>
+                <button id="btnReconnectMirror" class="ghost-pill-btn">重连</button>
                 <button id="btnPureWallpaperMode" class="ghost-pill-btn">纯壁纸</button>
                 <button id="btnHideStandby" class="ghost-pill-btn">隐藏</button>
               </div>
@@ -254,9 +271,30 @@
         <div class="resizer-pill"></div>
       </div>
 
-      <!-- ==================== RIGHT WORKSPACE: PURE WALLPAPER STAGE OR DEDICATED VIDEO STAGE ==================== -->
+      <!-- ==================== RIGHT WORKSPACE: HOME TOP BAR + HIDEABLE PLAYER SPACE + MULTI-APP MODULES ==================== -->
       <div id="rightWorkspace" class="right-workspace">
-        <section id="playerPanel" class="player-panel" aria-label="壁纸与视频展示区">
+        <!-- Modular Home Header Strip (Visible ONLY in Home Mode!) -->
+        <header id="homeTopBar" class="home-top-bar glass-card" aria-label="座舱首页模块控制条">
+          <div class="home-top-left">
+            <span class="home-brand-dot"></span>
+            <span class="home-top-title">极屏座舱首页</span>
+            <span id="homeSlotStatusPill" class="home-slot-pill">并发流转 · 0/4 屏</span>
+          </div>
+          <div class="home-top-actions">
+            <button id="btnToggleHomePlayer" class="home-bar-btn" title="在首页显示或隐藏播放空间">
+              <span id="homePlayerToggleLabel">隐藏播放空间</span>
+            </button>
+            <button id="btnToggleThirdSlot" class="home-bar-btn" title="展开/收起第 3 个右侧流转模块">
+              <span id="homeThirdSlotLabel">+ 第4模块</span>
+            </button>
+            <button id="btnHomeAddApps" class="home-bar-btn accent" title="从手机已装应用添加更多流转 App">+ 添加App</button>
+            <button id="btnHomeOpenVideo" class="home-bar-btn" title="打开片单 / 收藏推流 / 视频">▶ 片单</button>
+          </div>
+        </header>
+
+        <section id="playerPanel" class="player-panel" aria-label="播放空间（壁纸与视频展示区）">
+          <!-- Home-mode quick hide button directly on Player Space -->
+          <button id="btnPlayerCornerHide" class="player-corner-hide glass-pill" title="隐藏首页播放空间，腾出更大空间给多应用流转">隐藏播放空间</button>
 
           <!-- VIDEO-ONLY Top Floating Bar (NEVER displayed in Wallpaper mode; Auto-hides cleanly) -->
           <div id="videoHudTop" class="panel-hud hud-top video-hud-top">
@@ -445,6 +483,114 @@
             </div>
           </aside>
         </section>
+
+        <!-- ==================== MODULAR HOME MULTI-APP STREAMING DOCK (Visible ONLY in Home Mode!) ==================== -->
+        <section id="homeModulesDock" class="home-modules-dock" aria-label="首页多应用流转模块区">
+          <!-- Module 2 (Slot 1) -->
+          <article class="slot-module-card glass-card" data-slot="1" aria-label="后台流转模块 2">
+            <div class="slot-idle-view">
+              <div class="slot-card-head">
+                <div class="slot-head-title">
+                  <span class="slot-badge">模块 2</span>
+                  <span class="slot-head-sub">独立后台虚拟屏 · 点下方 App 即流转</span>
+                </div>
+                <button class="mini-pill-btn accent-mini slot-open-picker-btn" data-slot="1">+ 选全部App</button>
+              </div>
+              <div class="slot-quick-grid" data-slot-grid="1">
+                <div class="empty-hint compact-hint">正在同步手机可流转应用…</div>
+              </div>
+            </div>
+            <div class="slot-live-view hidden">
+              <div class="slot-live-hud">
+                <div class="slot-live-pill glass-pill">
+                  <span class="status-dot connected"></span>
+                  <span class="slot-live-name" data-slot-name="1">模块 2</span>
+                  <span class="slot-live-res" data-slot-res="1"></span>
+                </div>
+                <div class="slot-live-actions">
+                  <button class="slot-mini-btn slot-back-btn" data-slot="1" title="返回键">←</button>
+                  <button class="slot-mini-btn slot-switch-btn" data-slot="1" title="切换此模块应用">换App</button>
+                  <button class="slot-mini-btn accent slot-zoom-btn" data-slot="1" title="全屏放大此应用（自动切高清分辨率）">⛶</button>
+                  <button class="slot-mini-btn danger slot-stop-btn" data-slot="1" title="停止此流转模块">✕</button>
+                </div>
+              </div>
+              <div class="slot-live-viewport" data-slot-viewport="1">
+                <canvas class="slot-canvas" data-slot-canvas="1"></canvas>
+                <div class="slot-ripple-layer" data-slot-ripple="1" aria-hidden="true"></div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Module 3 (Slot 2) -->
+          <article class="slot-module-card glass-card" data-slot="2" aria-label="后台流转模块 3">
+            <div class="slot-idle-view">
+              <div class="slot-card-head">
+                <div class="slot-head-title">
+                  <span class="slot-badge">模块 3</span>
+                  <span class="slot-head-sub">独立后台虚拟屏 · 支持多应用并行</span>
+                </div>
+                <button class="mini-pill-btn accent-mini slot-open-picker-btn" data-slot="2">+ 选全部App</button>
+              </div>
+              <div class="slot-quick-grid" data-slot-grid="2">
+                <div class="empty-hint compact-hint">正在同步手机可流转应用…</div>
+              </div>
+            </div>
+            <div class="slot-live-view hidden">
+              <div class="slot-live-hud">
+                <div class="slot-live-pill glass-pill">
+                  <span class="status-dot connected"></span>
+                  <span class="slot-live-name" data-slot-name="2">模块 3</span>
+                  <span class="slot-live-res" data-slot-res="2"></span>
+                </div>
+                <div class="slot-live-actions">
+                  <button class="slot-mini-btn slot-back-btn" data-slot="2" title="返回键">←</button>
+                  <button class="slot-mini-btn slot-switch-btn" data-slot="2" title="切换此模块应用">换App</button>
+                  <button class="slot-mini-btn accent slot-zoom-btn" data-slot="2" title="全屏放大此应用（自动切高清分辨率）">⛶</button>
+                  <button class="slot-mini-btn danger slot-stop-btn" data-slot="2" title="停止此流转模块">✕</button>
+                </div>
+              </div>
+              <div class="slot-live-viewport" data-slot-viewport="2">
+                <canvas class="slot-canvas" data-slot-canvas="2"></canvas>
+                <div class="slot-ripple-layer" data-slot-ripple="2" aria-hidden="true"></div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Module 4 (Slot 3, Optional 3rd right-side module) -->
+          <article class="slot-module-card glass-card hidden" data-slot="3" aria-label="后台流转模块 4">
+            <div class="slot-idle-view">
+              <div class="slot-card-head">
+                <div class="slot-head-title">
+                  <span class="slot-badge">模块 4</span>
+                  <span class="slot-head-sub">扩展流转屏 · 4 路并发</span>
+                </div>
+                <button class="mini-pill-btn accent-mini slot-open-picker-btn" data-slot="3">+ 选全部App</button>
+              </div>
+              <div class="slot-quick-grid" data-slot-grid="3">
+                <div class="empty-hint compact-hint">正在同步手机可流转应用…</div>
+              </div>
+            </div>
+            <div class="slot-live-view hidden">
+              <div class="slot-live-hud">
+                <div class="slot-live-pill glass-pill">
+                  <span class="status-dot connected"></span>
+                  <span class="slot-live-name" data-slot-name="3">模块 4</span>
+                  <span class="slot-live-res" data-slot-res="3"></span>
+                </div>
+                <div class="slot-live-actions">
+                  <button class="slot-mini-btn slot-back-btn" data-slot="3" title="返回键">←</button>
+                  <button class="slot-mini-btn slot-switch-btn" data-slot="3" title="切换此模块应用">换App</button>
+                  <button class="slot-mini-btn accent slot-zoom-btn" data-slot="3" title="全屏放大此应用（自动切高清分辨率）">⛶</button>
+                  <button class="slot-mini-btn danger slot-stop-btn" data-slot="3" title="停止此流转模块">✕</button>
+                </div>
+              </div>
+              <div class="slot-live-viewport" data-slot-viewport="3">
+                <canvas class="slot-canvas" data-slot-canvas="3"></canvas>
+                <div class="slot-ripple-layer" data-slot-ripple="3" aria-hidden="true"></div>
+              </div>
+            </div>
+          </article>
+        </section>
       </div>
     </main>
   </div>
@@ -564,17 +710,30 @@
         </div>
       </div>
 
-      <!-- Background VirtualDisplay Mode Switcher (EasyControl-inspired Anti-Freeze Streaming) -->
+      <!-- Background VirtualDisplay Multi-Slot Target & Mode Switcher -->
       <div class="vdisplay-mode-bar">
         <div class="vdisplay-mode-left">
-          <span class="vdisplay-title">应用启动方式</span>
+          <span class="vdisplay-title">流转目标模块</span>
           <span id="bgVdStatusChip" class="vdisplay-chip">后台虚拟屏未开启</span>
         </div>
         <div class="vdisplay-mode-btns">
-          <button id="btnCarLinkModeBg" class="music-key-btn primary" title="在独立后台虚拟屏启动，手机锁屏/切微信不冻结且触控独立">⚡ 后台流转(防冻结)</button>
-          <button id="btnCarLinkModeFg" class="music-key-btn" title="在手机主屏直接启动">手机前台打开</button>
-          <button id="btnStopBgVd" class="music-key-btn danger hidden" title="销毁后台虚拟屏">停止后台屏</button>
+          <button class="music-key-btn slot-target-btn primary" data-target-slot="0" title="流转到左侧主模块 1">模块1(左)</button>
+          <button class="music-key-btn slot-target-btn" data-target-slot="1" title="流转到首页模块 2">模块2</button>
+          <button class="music-key-btn slot-target-btn" data-target-slot="2" title="流转到首页模块 3">模块3</button>
+          <button class="music-key-btn slot-target-btn" data-target-slot="3" title="流转到首页模块 4">模块4</button>
+          <button id="btnCarLinkModeBg" class="music-key-btn primary" title="在独立后台虚拟屏启动，手机锁屏/切微信不冻结且触控独立">⚡ 后台流转</button>
+          <button id="btnCarLinkModeFg" class="music-key-btn" title="在手机主屏直接启动">手机前台</button>
+          <button id="btnStopBgVd" class="music-key-btn danger hidden" title="销毁全部后台虚拟屏">停止全部</button>
         </div>
+      </div>
+
+      <!-- Tab Switcher + Search Bar for ALL Installed Apps -->
+      <div class="carlink-filter-bar">
+        <div class="carlink-tabs">
+          <button id="btnCarLinkTabCurated" class="mini-pill-btn accent-mini active" data-applist="curated">已添加 / 推荐应用</button>
+          <button id="btnCarLinkTabAll" class="mini-pill-btn" data-applist="all">+ 手机全部应用（添加流转）</button>
+        </div>
+        <input id="inputAppSearch" type="search" class="cockpit-input app-search-input" placeholder="搜索手机已装应用名或包名…" autocomplete="off" />
       </div>
 
       <!-- Compact Phone Background Music Strip (Controls QQ Music / NetEase / Qishui on phone) -->
@@ -738,7 +897,7 @@
         </div>
 
         <div class="oss-footer-bar">
-          <span><strong>极屏投屏 Live v2.6.0</strong> · MIT License 开源免费 · Shizuku 后台虚拟屏 · DLNA收藏切换 · 安全连接码</span>
+          <span><strong>极屏投屏 Live v2.7.0</strong> · MIT License 开源免费 · Shizuku 多应用并发流转 · 首页模块 · 高清全屏</span>
           <span>致谢：Shizuku API / hls.js / ZXing (Apache-2.0) · 致敬 Easycontrol_For_Car</span>
         </div>
       </div>
