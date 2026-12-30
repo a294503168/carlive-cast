@@ -1,7 +1,9 @@
 package com.carlive.cast.vdisplay
 
 import android.annotation.SuppressLint
+import android.content.AttributionSource
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.PixelFormat
@@ -166,30 +168,20 @@ class ShizukuBgCastService : IBgCastService.Stub {
         val latch = CountDownLatch(1)
         handler.post {
             try {
-                val ctx = resolveContext()
-                val dm = (ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
-                    ?: DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
-                        .apply { isAccessible = true }
-                        .newInstance(ctx)
+                val uidCtx = resolveUidMatchedContext()
+                val dm = createDisplayManager(uidCtx)
 
                 val reader = createReader(w, h, handler)
                 imageReader = reader
-                val flags = buildVirtualDisplayFlags()
-                val vd = dm.createVirtualDisplay(
-                    "CarLiveBgDisplay",
-                    w,
-                    h,
-                    d,
-                    reader.surface,
-                    flags
-                )
+                val vd = createVirtualDisplayWithFallback(dm, w, h, d, reader.surface)
                 virtualDisplay = vd
                 vdId = vd.display.displayId
                 active.set(true)
                 lastSentMs = System.currentTimeMillis()
                 handler.postDelayed(keepaliveRunnable, 1100L)
             } catch (t: Throwable) {
-                lastErrorMsg = "创建后台虚拟屏失败: ${t.javaClass.simpleName}: ${t.message}"
+                val root = unwrapThrowable(t)
+                lastErrorMsg = "创建后台虚拟屏失败: ${root.javaClass.simpleName}: ${root.message}"
                 vdId = -1
                 active.set(false)
             } finally {
@@ -212,7 +204,7 @@ class ShizukuBgCastService : IBgCastService.Stub {
 
         val component = resolveMainComponent(pkg)
         // Strict ProcessBuilder arg-array — ZERO shell interpolation!
-        val cmdArgs = if (component != null && ACT_REGEX.matches(component)) {
+        val primaryArgs = if (component != null && ACT_REGEX.matches(component)) {
             listOf(
                 "/system/bin/am", "start",
                 "--display", vdId.toString(),
@@ -221,28 +213,33 @@ class ShizukuBgCastService : IBgCastService.Stub {
                 "-n", "$pkg/$component"
             )
         } else {
-            listOf(
-                "/system/bin/am", "start",
-                "--display", vdId.toString(),
-                "--user", "0",
-                "-a", "android.intent.action.MAIN",
-                "-c", "android.intent.category.LAUNCHER",
-                "-p", pkg
-            )
+            null
         }
+        val fallbackArgs = listOf(
+            "/system/bin/am", "start",
+            "--display", vdId.toString(),
+            "--user", "0",
+            "-a", "android.intent.action.MAIN",
+            "-c", "android.intent.category.LAUNCHER",
+            "-p", pkg
+        )
 
-        return try {
-            val proc = ProcessBuilder(cmdArgs).redirectErrorStream(true).start()
-            val out = proc.inputStream.bufferedReader().use { it.readText() }
-            val code = proc.waitFor()
-            if (code == 0 && !out.contains("Error:", ignoreCase = true)) {
-                "OK:已在后台虚拟屏 #$vdId 启动"
-            } else {
-                "ERR:${out.lineSequence().firstOrNull()?.take(80) ?: "exit=$code"}"
+        val candidates = if (primaryArgs != null) listOf(primaryArgs, fallbackArgs) else listOf(fallbackArgs)
+        var lastErr = "启动失败"
+        for (cmdArgs in candidates) {
+            try {
+                val proc = ProcessBuilder(cmdArgs).redirectErrorStream(true).start()
+                val out = proc.inputStream.bufferedReader().use { it.readText() }
+                val code = proc.waitFor()
+                if (code == 0 && !out.contains("Error:", ignoreCase = true)) {
+                    return "OK:已在后台虚拟屏 #$vdId 启动"
+                }
+                lastErr = out.lineSequence().firstOrNull { it.isNotBlank() }?.take(100) ?: "exit=$code"
+            } catch (t: Throwable) {
+                lastErr = t.message ?: t.javaClass.simpleName
             }
-        } catch (t: Throwable) {
-            "ERR:${t.message ?: t.javaClass.simpleName}"
         }
+        return "ERR:$lastErr"
     }
 
     override fun resizeDisplay(width: Int, height: Int, dpi: Int) {
@@ -390,7 +387,7 @@ class ShizukuBgCastService : IBgCastService.Stub {
         }
     }
 
-    private fun resolveContext(): Context {
+    private fun resolveBaseContext(): Context {
         serviceContext?.let { return it }
         val atCls = Class.forName("android.app.ActivityThread")
         val cur = atCls.getDeclaredMethod("currentActivityThread").invoke(null)
@@ -400,29 +397,154 @@ class ShizukuBgCastService : IBgCastService.Stub {
         return sysCtx
     }
 
-    private fun resolveMainComponent(pkg: String): String? {
-        return try {
-            resolveContext().packageManager.getLaunchIntentForPackage(pkg)?.component?.className
+    private fun resolveCallingPackageName(baseCtx: Context): String {
+        val uid = Process.myUid()
+        if (uid == Process.SHELL_UID) return "com.android.shell"
+        val pkgs = try {
+            baseCtx.packageManager?.getPackagesForUid(uid)
         } catch (_: Throwable) {
             null
         }
+        if (!pkgs.isNullOrEmpty()) return pkgs[0]
+        if (uid == 0 || uid == Process.SYSTEM_UID) return "android"
+        return baseCtx.packageName
     }
 
-    private fun buildVirtualDisplayFlags(): Int {
-        // Independent Always-Unlocked VirtualDisplay flags (keeps background apps actively rendering!)
-        val flagPublic = 1
-        val flagPresentation = 1 shl 1
-        val flagOwnContentOnly = 1 shl 3
-        val flagDestroyOnRemoval = 1 shl 8
-        val flagTrusted = 1 shl 10
-        val flagOwnDisplayGroup = 1 shl 11
-        val flagAlwaysUnlocked = 1 shl 12
-
-        var flags = flagPublic or flagPresentation or flagOwnContentOnly or flagDestroyOnRemoval
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            flags = flags or flagTrusted or flagOwnDisplayGroup or flagAlwaysUnlocked
+    /**
+     * Shizuku UserService runs as shell (UID 2000) or root (UID 0), whereas Shizuku's injected
+     * Context has packageName="com.carlive.cast" (and systemMain has "android").
+     * DisplayManagerService enforces validatePackageName(callingUid, packageName), so we MUST
+     * present a Context whose packageName/opPackageName/AttributionSource matches Process.myUid().
+     */
+    private fun resolveUidMatchedContext(): Context {
+        val base = resolveBaseContext()
+        val targetPkg = resolveCallingPackageName(base)
+        val inner = try {
+            if (base.packageName == targetPkg) {
+                base
+            } else {
+                base.createPackageContext(targetPkg, Context.CONTEXT_IGNORE_SECURITY)
+            }
+        } catch (_: Throwable) {
+            base
         }
-        return flags
+        return UidMatchedContext(inner, targetPkg)
+    }
+
+    private fun createDisplayManager(uidCtx: Context): DisplayManager {
+        // Construct DisplayManager directly with uidCtx so mContext.getPackageName() is guaranteed
+        // to return the UID-matched package (e.g. "com.android.shell"), not the unwrapped ContextImpl.
+        return try {
+            DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
+                .apply { isAccessible = true }
+                .newInstance(uidCtx)
+        } catch (_: Throwable) {
+            (uidCtx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+                ?: throw IllegalStateException("无法获取 DisplayManager")
+        }
+    }
+
+    private fun createVirtualDisplayWithFallback(
+        dm: DisplayManager,
+        w: Int,
+        h: Int,
+        dpi: Int,
+        surface: android.view.Surface
+    ): VirtualDisplay {
+        var lastError: Throwable? = null
+        for (flags in buildVirtualDisplayFlagTiers()) {
+            try {
+                val vd = dm.createVirtualDisplay(
+                    "CarLiveBgDisplay",
+                    w,
+                    h,
+                    dpi,
+                    surface,
+                    flags
+                )
+                if (vd != null && vd.display != null && vd.display.displayId > 0) {
+                    return vd
+                }
+                try { vd?.release() } catch (_: Throwable) {}
+            } catch (t: Throwable) {
+                lastError = unwrapThrowable(t)
+            }
+        }
+        throw lastError ?: IllegalStateException("VirtualDisplay 返回为空")
+    }
+
+    private fun unwrapThrowable(t: Throwable): Throwable {
+        var cur = t
+        while (cur is java.lang.reflect.InvocationTargetException && cur.targetException != null) {
+            cur = cur.targetException
+        }
+        return cur
+    }
+
+    private fun resolveMainComponent(pkg: String): String? {
+        return try {
+            resolveUidMatchedContext().packageManager.getLaunchIntentForPackage(pkg)?.component?.className
+        } catch (_: Throwable) {
+            try {
+                resolveBaseContext().packageManager.getLaunchIntentForPackage(pkg)?.component?.className
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    private fun buildVirtualDisplayFlagTiers(): List<Int> {
+        val flagPublic = 1 // VIRTUAL_DISPLAY_FLAG_PUBLIC
+        val flagPresentation = 1 shl 1 // VIRTUAL_DISPLAY_FLAG_PRESENTATION
+        val flagOwnContentOnly = 1 shl 3 // VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        val flagSupportsTouch = 1 shl 6 // VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
+        val flagRotatesWithContent = 1 shl 7 // VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT
+        val flagDestroyOnRemoval = 1 shl 8 // VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL
+        val flagTrusted = 1 shl 10 // VIRTUAL_DISPLAY_FLAG_TRUSTED
+        val flagOwnDisplayGroup = 1 shl 11 // VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
+        val flagAlwaysUnlocked = 1 shl 12 // VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
+        val flagTouchFeedbackDisabled = 1 shl 13 // VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED
+
+        val interactiveBase = flagPublic or flagPresentation or flagOwnContentOnly or
+            flagSupportsTouch or flagRotatesWithContent or flagDestroyOnRemoval
+
+        val tiers = mutableListOf<Int>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Tier 1: Full independent always-unlocked display (keeps apps running while phone locked)
+            tiers.add(
+                interactiveBase or flagTrusted or flagOwnDisplayGroup or
+                    flagAlwaysUnlocked or flagTouchFeedbackDisabled
+            )
+            // Tier 2: Trusted + independent display group (when ADD_ALWAYS_UNLOCKED_DISPLAY is denied)
+            tiers.add(interactiveBase or flagTrusted or flagOwnDisplayGroup)
+            // Tier 3: Trusted virtual display only
+            tiers.add(interactiveBase or flagTrusted)
+        }
+        // Tier 4: Public interactive virtual display (Android 15 QPR2+/16 when ADD_TRUSTED_DISPLAY is restricted for shell)
+        tiers.add(interactiveBase)
+        // Tier 5: Minimal compatible public virtual display
+        tiers.add(flagPublic or flagPresentation or flagOwnContentOnly)
+        return tiers
+    }
+
+    private class UidMatchedContext(
+        base: Context,
+        private val matchedPackageName: String
+    ) : ContextWrapper(base) {
+        override fun getPackageName(): String = matchedPackageName
+        override fun getOpPackageName(): String = matchedPackageName
+        override fun getApplicationContext(): Context = this
+
+        @SuppressLint("NewApi")
+        override fun getAttributionSource(): AttributionSource {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AttributionSource.Builder(Process.myUid())
+                    .setPackageName(matchedPackageName)
+                    .build()
+            } else {
+                super.getAttributionSource()
+            }
+        }
     }
 
     private fun createReader(w: Int, h: Int, handler: Handler): ImageReader {
