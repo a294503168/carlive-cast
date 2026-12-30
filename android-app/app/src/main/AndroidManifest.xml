@@ -65,6 +65,9 @@
             <action android:name="com.android.settings.action.IA_SETTINGS" />
         </intent>
         <intent>
+            <action android:name="miui.intent.action.UCAR_CONNECT_SETTINGS" />
+        </intent>
+        <intent>
             <action android:name="miui.intent.action.CARLINK_SETTINGS" />
         </intent>
         <intent>
@@ -110,7 +113,7 @@
                 <action android:name="android.accessibilityservice.AccessibilityService" />
             </intent-filter>
             <meta-data
-                android:name="android.accessibilityservice.AccessibilityService"
+                android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_touch_config" />
         </service>
     </application>

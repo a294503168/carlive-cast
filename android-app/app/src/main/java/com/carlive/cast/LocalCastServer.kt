@@ -3,6 +3,7 @@ package com.carlive.cast
 import android.content.Context
 import android.os.Build
 import android.util.Base64
+import com.carlive.cast.vdisplay.BgVirtualDisplayBridge
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -11,6 +12,7 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -19,7 +21,9 @@ import java.net.URL
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -30,6 +34,7 @@ class LocalCastServer(
     private val settings: CastSettings,
     private val mediaRepository: MediaRepository,
     private val captureEngine: ScreenCaptureEngine,
+    private val bgVirtualDisplay: BgVirtualDisplayBridge,
     private val dlnaReceiver: DlnaCastReceiver,
     private val onClientCountChanged: (Int) -> Unit,
     private val onConfigChangedFromWeb: (CastConfig) -> Unit
@@ -42,6 +47,109 @@ class LocalCastServer(
     private var broadcastExecutor: ExecutorService? = null
 
     private val wsClients = CopyOnWriteArrayList<WsClient>()
+
+    // Security: Session tokens (token -> expiryMs) + per-IP PIN brute-force rate limiter
+    private val secureRandom = SecureRandom()
+    private val activeSessions = ConcurrentHashMap<String, Long>()
+    private val pinFailTracker = ConcurrentHashMap<String, PinAttemptState>()
+
+    private data class PinAttemptState(val failCount: Int, val lockedUntilMs: Long)
+
+    fun revokeAllSessions() {
+        activeSessions.clear()
+        pinFailTracker.clear()
+        wsClients.forEach { it.closeQuietly() }
+        wsClients.clear()
+        onClientCountChanged(0)
+    }
+
+    private fun issueSessionToken(): String {
+        // Bound session table size
+        val now = System.currentTimeMillis()
+        activeSessions.entries.removeIf { it.value < now }
+        if (activeSessions.size > 32) {
+            activeSessions.clear()
+        }
+        val bytes = ByteArray(24).also { secureRandom.nextBytes(it) }
+        val token = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        activeSessions[token] = now + SESSION_TTL_MS
+        return token
+    }
+
+    private fun isTokenValid(token: String?): Boolean {
+        if (token.isNullOrBlank()) return false
+        val exp = activeSessions[token] ?: return false
+        if (System.currentTimeMillis() > exp) {
+            activeSessions.remove(token)
+            return false
+        }
+        return true
+    }
+
+    private fun extractAuthToken(headers: Map<String, String>, queryParams: Map<String, String>): String? {
+        headers["x-cast-token"]?.takeIf { it.isNotBlank() }?.let { return it.trim() }
+        queryParams["token"]?.takeIf { it.isNotBlank() }?.let { return it.trim() }
+        val cookieHeader = headers["cookie"] ?: return null
+        for (part in cookieHeader.split(';')) {
+            val eq = part.indexOf('=')
+            if (eq > 0) {
+                val k = part.substring(0, eq).trim()
+                if (k == SESSION_COOKIE_NAME) {
+                    return part.substring(eq + 1).trim()
+                }
+            }
+        }
+        return null
+    }
+
+    private fun isRequestAuthorized(headers: Map<String, String>, queryParams: Map<String, String>): Boolean {
+        if (!settings.pinEnabled) return true
+        return isTokenValid(extractAuthToken(headers, queryParams))
+    }
+
+    private fun verifyPinWithRateLimit(remoteIp: String, suppliedPin: String): Pair<Int, String> {
+        val now = System.currentTimeMillis()
+        val state = pinFailTracker[remoteIp]
+        if (state != null && now < state.lockedUntilMs) {
+            val waitSec = ((state.lockedUntilMs - now) / 1000L).coerceAtLeast(1L)
+            return Pair(429, "输入错误过多，请 ${waitSec} 秒后再试")
+        }
+        val expected = settings.accessPin.toByteArray(StandardCharsets.UTF_8)
+        val actual = suppliedPin.trim().toByteArray(StandardCharsets.UTF_8)
+        if (expected.size == actual.size && MessageDigest.isEqual(expected, actual)) {
+            pinFailTracker.remove(remoteIp)
+            return Pair(200, "验证通过")
+        }
+        val nextCount = (if (state != null && now >= state.lockedUntilMs) 0 else (state?.failCount ?: 0)) + 1
+        val lockUntil = if (nextCount >= MAX_PIN_FAILS) now + PIN_LOCKOUT_MS else 0L
+        pinFailTracker[remoteIp] = PinAttemptState(nextCount, lockUntil)
+        val remain = (MAX_PIN_FAILS - nextCount).coerceAtLeast(0)
+        return if (lockUntil > 0L) {
+            Pair(429, "连续输错 $MAX_PIN_FAILS 次，已锁定 30 秒")
+        } else {
+            Pair(401, "连接码错误（还可重试 $remain 次）")
+        }
+    }
+
+    private fun isSafeRelayTarget(urlStr: String): Boolean {
+        return try {
+            val uri = URI(urlStr)
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            val host = uri.host?.lowercase() ?: return false
+            if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0") return false
+            val addrs = InetAddress.getAllByName(host)
+            for (addr in addrs) {
+                if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isMulticastAddress) return false
+                // Block cloud/link-local metadata range 169.254.0.0/16
+                val b = addr.address
+                if (b.size == 4 && (b[0].toInt() and 0xFF) == 169 && (b[1].toInt() and 0xFF) == 254) return false
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     @Volatile
     var boundPort: Int = 8080
@@ -119,15 +227,18 @@ class LocalCastServer(
     }
 
     fun broadcastMeta() {
+        val bgRunning = bgVirtualDisplay.isRunning
         val meta = JSONObject().apply {
             put("type", "meta")
             put("phoneName", getPhoneDisplayName())
-            put("mirrorActive", captureEngine.isRunning)
-            put("capturedContentVisible", captureEngine.capturedContentVisible)
-            put("singleAppMode", captureEngine.singleAppModeDetected)
-            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
-            put("width", captureEngine.captureWidth)
-            put("height", captureEngine.captureHeight)
+            put("mirrorActive", captureEngine.isRunning || bgRunning)
+            put("mirrorMode", if (bgRunning) "bg_virtual" else "screen_mirror")
+            put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson())
+            put("capturedContentVisible", if (bgRunning) true else captureEngine.capturedContentVisible)
+            put("singleAppMode", if (bgRunning) false else captureEngine.singleAppModeDetected)
+            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled || bgRunning)
+            put("width", if (bgRunning) bgVirtualDisplay.width else captureEngine.captureWidth)
+            put("height", if (bgRunning) bgVirtualDisplay.height else captureEngine.captureHeight)
             put("clients", wsClients.size)
             put("config", settings.config.toJson())
             put("dlna", dlnaReceiver.getStatusSnapshot().toJson())
@@ -170,10 +281,42 @@ class LocalCastServer(
             val qIdx = rawTarget.indexOf('?')
             val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
             val query = if (qIdx >= 0) rawTarget.substring(qIdx + 1) else ""
+            val queryParams = parseQueryParams(query)
+            val remoteIp = socket.inetAddress?.hostAddress ?: "unknown"
 
             // Handle CORS preflight
             if (method == "OPTIONS") {
                 sendSimpleResponse(output, 204, "No Content", "text/plain", ByteArray(0))
+                return
+            }
+
+            // Auth state & PIN pairing endpoints (always public so browser can authenticate)
+            if (path == "/api/auth/state" && method == "GET") {
+                val authed = isRequestAuthorized(headers, queryParams)
+                val json = JSONObject().apply {
+                    put("pinRequired", settings.pinEnabled)
+                    put("authenticated", authed)
+                    put("phoneName", getPhoneDisplayName())
+                }
+                sendJson(output, 200, json.toString())
+                return
+            }
+            if (path == "/api/auth/pair" && method == "POST") {
+                val body = readBody(input, headers)
+                val obj = if (body.isNotBlank()) JSONObject(body) else JSONObject()
+                if (!settings.pinEnabled) {
+                    val token = issueSessionToken()
+                    sendAuthSuccessJson(output, token)
+                    return
+                }
+                val supplied = obj.optString("pin", "")
+                val (code, msg) = verifyPinWithRateLimit(remoteIp, supplied)
+                if (code == 200) {
+                    val token = issueSessionToken()
+                    sendAuthSuccessJson(output, token)
+                } else {
+                    sendJson(output, code, JSONObject().put("ok", false).put("message", msg).toString())
+                }
                 return
             }
 
@@ -227,7 +370,28 @@ class LocalCastServer(
                 }
             }
 
-            // WebSocket upgrade endpoint for low-latency phone screen frames
+            // Public DLNA media relay (SSRF-guarded, needed by external players & browser)
+            if (path == "/api/dlna/media" && (method == "GET" || method == "HEAD")) {
+                handleDlnaMediaRelay(socket, output, query, headers["range"], headOnly = (method == "HEAD"))
+                return
+            }
+
+            // Enforce PIN / session token authentication for all live control, WebSocket & private APIs
+            val requiresAuth = path == "/ws/screen" || path == "/stream.mjpeg" || path.startsWith("/api/")
+            if (requiresAuth && !isRequestAuthorized(headers, queryParams)) {
+                sendJson(
+                    output,
+                    401,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("authRequired", true)
+                        .put("message", "请先输入手机端 6 位局域网安全连接码")
+                        .toString()
+                )
+                return
+            }
+
+            // WebSocket upgrade endpoint for low-latency phone screen / background VirtualDisplay frames
             if (path == "/ws/screen" && headers["upgrade"]?.equals("websocket", ignoreCase = true) == true) {
                 val wsKey = headers["sec-websocket-key"] ?: return
                 keepOpenForWebSocket = true
@@ -244,15 +408,19 @@ class LocalCastServer(
             // REST API endpoints
             when {
                 path == "/api/status" && method == "GET" -> {
+                    val bgRunning = bgVirtualDisplay.isRunning
                     val json = JSONObject().apply {
                         put("phoneName", getPhoneDisplayName())
                         put("port", boundPort)
-                        put("mirrorActive", captureEngine.isRunning)
-                        put("capturedContentVisible", captureEngine.capturedContentVisible)
-                        put("singleAppMode", captureEngine.singleAppModeDetected)
-                        put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
-                        put("width", captureEngine.captureWidth)
-                        put("height", captureEngine.captureHeight)
+                        put("mirrorActive", captureEngine.isRunning || bgRunning)
+                        put("mirrorMode", if (bgRunning) "bg_virtual" else "screen_mirror")
+                        put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson())
+                        put("capturedContentVisible", if (bgRunning) true else captureEngine.capturedContentVisible)
+                        put("singleAppMode", if (bgRunning) false else captureEngine.singleAppModeDetected)
+                        put("touchControlEnabled", CarTouchAccessibilityService.isEnabled || bgRunning)
+                        put("pinEnabled", settings.pinEnabled)
+                        put("width", if (bgRunning) bgVirtualDisplay.width else captureEngine.captureWidth)
+                        put("height", if (bgRunning) bgVirtualDisplay.height else captureEngine.captureHeight)
                         put("fps", captureEngine.currentFps)
                         put("clientCount", wsClients.size)
                         put("config", settings.config.toJson())
@@ -260,6 +428,42 @@ class LocalCastServer(
                         put("addresses", NetworkUtils.toJsonArray(NetworkUtils.discoverLanAddresses()))
                     }
                     sendJson(output, 200, json.toString())
+                }
+
+                path == "/api/vdisplay/status" && method == "GET" -> {
+                    sendJson(output, 200, bgVirtualDisplay.toStatusJson().toString())
+                }
+
+                path == "/api/vdisplay/launch" && method == "POST" -> {
+                    val body = readBody(input, headers)
+                    val obj = if (body.isNotBlank()) JSONObject(body) else JSONObject()
+                    val pkg = obj.optString("packageName", "").trim()
+                    val name = obj.optString("name", pkg).trim()
+                    val (ok, msg) = if (pkg.isBlank()) {
+                        Pair(false, "请选择要在后台虚拟屏运行的应用")
+                    } else if (bgVirtualDisplay.isRunning) {
+                        val launched = bgVirtualDisplay.launchApp(pkg, name)
+                        Pair(launched, if (launched) "已在后台虚拟屏启动「$name」" else "应用包名无效")
+                    } else {
+                        CastRuntime.startBgVirtualDisplay(appContext, pkg, name)
+                    }
+                    sendJson(output, 200, JSONObject().put("ok", ok).put("message", msg).put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson()).toString())
+                }
+
+                path == "/api/vdisplay/stop" && method == "POST" -> {
+                    CastRuntime.stopBgVirtualDisplay()
+                    sendJson(output, 200, JSONObject().put("ok", true).put("message", "已关闭后台虚拟屏").toString())
+                }
+
+                path == "/api/dlna/saved" && method == "GET" -> {
+                    sendJson(output, 200, settings.getSavedDlnaStreamsJson())
+                }
+
+                path == "/api/dlna/saved" && method == "POST" -> {
+                    val body = readBody(input, headers)
+                    settings.saveDlnaStreamsJson(body)
+                    broadcastJson(JSONObject().put("type", "dlna_saved_updated"))
+                    sendJson(output, 200, """{"ok":true}""")
                 }
 
                 path == "/api/dlna/status" && method == "GET" -> {
@@ -272,10 +476,6 @@ class LocalCastServer(
                     val enabled = obj.optBoolean("enabled", !dlnaReceiver.isRunning)
                     CastRuntime.setDlnaEnabled(enabled)
                     sendJson(output, 200, dlnaReceiver.getStatusSnapshot().toJson().toString())
-                }
-
-                path == "/api/dlna/media" && (method == "GET" || method == "HEAD") -> {
-                    handleDlnaMediaRelay(socket, output, query, headers["range"], headOnly = (method == "HEAD"))
                 }
 
                 path == "/api/phone/media" && method == "POST" -> {
@@ -318,6 +518,7 @@ class LocalCastServer(
                     )
                     settings.config = updated
                     captureEngine.updateConfig(updated)
+                    bgVirtualDisplay.updateConfig(updated)
                     onConfigChangedFromWeb(updated)
                     broadcastMeta()
                     sendJson(output, 200, JSONObject().put("ok", true).put("config", updated.toJson()).toString())
@@ -573,15 +774,18 @@ class LocalCastServer(
         onClientCountChanged(wsClients.size)
 
         // Send initial device metadata immediately
+        val bgRunning = bgVirtualDisplay.isRunning
         client.sendText(JSONObject().apply {
             put("type", "meta")
             put("phoneName", getPhoneDisplayName())
-            put("mirrorActive", captureEngine.isRunning)
-            put("capturedContentVisible", captureEngine.capturedContentVisible)
-            put("singleAppMode", captureEngine.singleAppModeDetected)
-            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled)
-            put("width", captureEngine.captureWidth)
-            put("height", captureEngine.captureHeight)
+            put("mirrorActive", captureEngine.isRunning || bgRunning)
+            put("mirrorMode", if (bgRunning) "bg_virtual" else "screen_mirror")
+            put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson())
+            put("capturedContentVisible", if (bgRunning) true else captureEngine.capturedContentVisible)
+            put("singleAppMode", if (bgRunning) false else captureEngine.singleAppModeDetected)
+            put("touchControlEnabled", CarTouchAccessibilityService.isEnabled || bgRunning)
+            put("width", if (bgRunning) bgVirtualDisplay.width else captureEngine.captureWidth)
+            put("height", if (bgRunning) bgVirtualDisplay.height else captureEngine.captureHeight)
             put("clients", wsClients.size)
             put("config", settings.config.toJson())
             put("dlna", dlnaReceiver.getStatusSnapshot().toJson())
@@ -657,7 +861,11 @@ class LocalCastServer(
                     val vw = obj.optInt("width", 0)
                     val vh = obj.optInt("height", 0)
                     if (vw >= 200 && vh >= 200) {
-                        captureEngine.updateViewportHint(vw, vh)
+                        if (bgVirtualDisplay.isRunning) {
+                            bgVirtualDisplay.updateViewportHint(vw, vh)
+                        } else {
+                            captureEngine.updateViewportHint(vw, vh)
+                        }
                     }
                 }
 
@@ -688,16 +896,20 @@ class LocalCastServer(
                     val y = obj.optDouble("y", -1.0).toFloat()
                     val dur = obj.optLong("duration", 55L)
                     if (x in 0f..1f && y in 0f..1f) {
-                        val svc = CarTouchAccessibilityService.instance
-                        if (svc != null) {
-                            svc.performTap(x, y, dur)
+                        if (bgVirtualDisplay.isRunning) {
+                            bgVirtualDisplay.injectTap(x, y, dur)
                         } else {
-                            client.sendText(
-                                JSONObject()
-                                    .put("type", "touch_notice")
-                                    .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
-                                    .toString()
-                            )
+                            val svc = CarTouchAccessibilityService.instance
+                            if (svc != null) {
+                                svc.performTap(x, y, dur)
+                            } else {
+                                client.sendText(
+                                    JSONObject()
+                                        .put("type", "touch_notice")
+                                        .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」或使用「后台虚拟屏流转」")
+                                        .toString()
+                                )
+                            }
                         }
                     }
                 }
@@ -716,16 +928,20 @@ class LocalCastServer(
                         }
                         if (pts.size >= 2) {
                             val dur = obj.optLong("duration", 220L)
-                            val svc = CarTouchAccessibilityService.instance
-                            if (svc != null) {
-                                svc.performSwipe(pts, dur)
+                            if (bgVirtualDisplay.isRunning) {
+                                bgVirtualDisplay.injectSwipe(pts, dur)
                             } else {
-                                client.sendText(
-                                    JSONObject()
-                                        .put("type", "touch_notice")
-                                        .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
-                                        .toString()
-                                )
+                                val svc = CarTouchAccessibilityService.instance
+                                if (svc != null) {
+                                    svc.performSwipe(pts, dur)
+                                } else {
+                                    client.sendText(
+                                        JSONObject()
+                                            .put("type", "touch_notice")
+                                            .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」或使用「后台虚拟屏流转」")
+                                            .toString()
+                                    )
+                                }
                             }
                         }
                     }
@@ -734,24 +950,35 @@ class LocalCastServer(
                 "nav_key" -> {
                     val key = obj.optString("key", "")
                     if (key.isNotEmpty()) {
-                        val svc = CarTouchAccessibilityService.instance
-                        if (svc != null) {
-                            svc.performNavKey(key)
+                        if (bgVirtualDisplay.isRunning) {
+                            bgVirtualDisplay.injectNavKey(key)
                         } else {
-                            client.sendText(
-                                JSONObject()
-                                    .put("type", "touch_notice")
-                                    .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」")
-                                    .toString()
-                            )
+                            val svc = CarTouchAccessibilityService.instance
+                            if (svc != null) {
+                                svc.performNavKey(key)
+                            } else {
+                                client.sendText(
+                                    JSONObject()
+                                        .put("type", "touch_notice")
+                                        .put("message", "请先在手机 App 开启「车机反向触控（无障碍）」或使用「后台虚拟屏流转」")
+                                        .toString()
+                                )
+                            }
                         }
                     }
                 }
 
                 "launch_app" -> {
                     val pkg = obj.optString("packageName", "").trim()
+                    val name = obj.optString("name", pkg).trim()
+                    val inBg = obj.optBoolean("inBackground", bgVirtualDisplay.isRunning)
                     if (pkg.isNotEmpty()) {
-                        val (ok, msg) = CarLinkLauncher.launchApp(appContext, pkg)
+                        val (ok, msg) = if (inBg && bgVirtualDisplay.isRunning) {
+                            val launched = bgVirtualDisplay.launchApp(pkg, name)
+                            Pair(launched, if (launched) "已在后台虚拟屏切换至「$name」" else "应用包名无效")
+                        } else {
+                            CarLinkLauncher.launchApp(appContext, pkg)
+                        }
                         client.sendText(
                             JSONObject()
                                 .put("type", "launch_result")
@@ -836,17 +1063,21 @@ class LocalCastServer(
             else -> null
         }
 
-        if (targetUrl.isNullOrBlank() || (!targetUrl.startsWith("http://", true) && !targetUrl.startsWith("https://", true))) {
-            sendSimpleResponse(output, 404, "Not Found", "text/plain", "DLNA media session unavailable".toByteArray())
+        val initialUrl = targetUrl?.takeIf { it.isNotBlank() && isSafeRelayTarget(it) } ?: run {
+            sendSimpleResponse(output, 403, "Forbidden", "text/plain", "Blocked or unavailable media URL".toByteArray())
             return
         }
 
         var conn: HttpURLConnection? = null
         try {
             socket.soTimeout = 0
-            var current = targetUrl
+            var current: String = initialUrl
             var redirects = 0
             while (redirects < 6) {
+                if (!isSafeRelayTarget(current)) {
+                    sendSimpleResponse(output, 403, "Forbidden", "text/plain", "Blocked redirect target".toByteArray())
+                    return
+                }
                 val c = (URL(current).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = false
                     requestMethod = if (headOnly) "HEAD" else "GET"
@@ -1059,8 +1290,36 @@ class LocalCastServer(
         output.flush()
     }
 
+    private fun sendAuthSuccessJson(output: OutputStream, token: String) {
+        val body = JSONObject().put("ok", true).put("token", token).toString().toByteArray(StandardCharsets.UTF_8)
+        val headers = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: application/json; charset=utf-8\r\n")
+            append("Content-Length: ${body.size}\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Set-Cookie: $SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
+            append("X-Frame-Options: SAMEORIGIN\r\n")
+            append("Referrer-Policy: no-referrer\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Private-Network: true\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, Range, X-Cast-Token\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(headers.toByteArray(StandardCharsets.US_ASCII))
+        output.write(body)
+        output.flush()
+    }
+
     private fun sendJson(output: OutputStream, statusCode: Int, json: String) {
-        val reason = if (statusCode == 200) "OK" else "Error"
+        val reason = when (statusCode) {
+            200 -> "OK"
+            401 -> "Unauthorized"
+            403 -> "Forbidden"
+            429 -> "Too Many Requests"
+            else -> "Error"
+        }
         sendSimpleResponse(
             output,
             statusCode,
@@ -1084,10 +1343,13 @@ class LocalCastServer(
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${body.size}\r\n")
             append("Cache-Control: $cacheHeader\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
+            append("X-Frame-Options: SAMEORIGIN\r\n")
+            append("Referrer-Policy: no-referrer\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
             append("Access-Control-Allow-Private-Network: true\r\n")
             append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
-            append("Access-Control-Allow-Headers: Content-Type, Range\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, Range, X-Cast-Token\r\n")
             append("Connection: close\r\n\r\n")
         }
         output.write(headers.toByteArray(StandardCharsets.US_ASCII))
@@ -1152,5 +1414,9 @@ class LocalCastServer(
 
     companion object {
         private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        private const val SESSION_COOKIE_NAME = "carlive_sid"
+        private const val SESSION_TTL_MS = 12L * 3600L * 1000L
+        private const val MAX_PIN_FAILS = 5
+        private const val PIN_LOCKOUT_MS = 30_000L
     }
 }

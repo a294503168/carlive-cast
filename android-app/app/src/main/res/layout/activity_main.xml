@@ -184,17 +184,129 @@
                 android:textColor="@color/text_muted"
                 android:textSize="11sp" />
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnToggleCast"
+            <!-- Security PIN Bar (Protects LAN screen & touch control) -->
+            <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_input_box"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="6dp">
+
+                <TextView
+                    android:id="@+id/tvSecurityPin"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="monospace"
+                    android:text="🔒 安全连接码: ------"
+                    android:textColor="@color/accent_mint"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRefreshPin"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="8dp"
+                    android:text="换码"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTogglePin"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="4dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="9dp"
+                    android:text="安全锁:开"
+                    android:textColor="@color/status_green"
+                    android:textSize="11sp"
+                    app:cornerRadius="15dp"
+                    app:strokeColor="@color/border_accent" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:text="开始屏幕镜像"
-                android:textColor="@color/accent_dark_text"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                app:backgroundTint="@color/accent_mint"
-                app:cornerRadius="23dp" />
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnToggleCast"
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_weight="1"
+                    android:text="开始屏幕镜像"
+                    android:textColor="@color/accent_dark_text"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    app:backgroundTint="@color/accent_mint"
+                    app:cornerRadius="23dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnToggleBgCast"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:text="后台流转(防冻结)"
+                    android:textColor="@color/accent_violet"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="23dp"
+                    app:strokeColor="@color/border_accent" />
+            </LinearLayout>
+
+            <!-- Compact EasyControl-Style Background VirtualDisplay Status & Security Pairing Row -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_input_box"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="6dp">
+
+                <TextView
+                    android:id="@+id/tvBgCastHint"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="后台虚拟屏（易控模式）：仅连本机127.0.0.1，不开放5555端口"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnPairWirelessAdb"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="6dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="9dp"
+                    android:text="配对无线调试"
+                    android:textColor="@color/accent_mint"
+                    android:textSize="11sp"
+                    app:cornerRadius="15dp"
+                    app:strokeColor="@color/border_subtle" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Card 2: Compact One-Row Dropdown Settings (Res / 60Hz FPS / Quality + Port + Touch) -->

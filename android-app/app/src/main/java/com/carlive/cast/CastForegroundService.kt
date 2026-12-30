@@ -84,6 +84,7 @@ class CastForegroundService : Service() {
                 val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 val projection = mpm.getMediaProjection(resultCode, resultData)
                 if (projection != null) {
+                    CastRuntime.bgVirtualDisplay.stop()
                     CastRuntime.captureEngine.start(projection, CastRuntime.settings.config)
                 } else {
                     promoteDataSyncForeground()
@@ -213,10 +214,12 @@ class CastForegroundService : Service() {
         val port = CastRuntime.settings.port
         val dlnaSnap = CastRuntime.dlnaReceiver.getStatusSnapshot()
         val modeDesc = when {
+            CastRuntime.bgVirtualDisplay.isRunning ->
+                "后台虚拟屏流转中（${CastRuntime.bgVirtualDisplay.activeAppName.ifBlank { "独立副屏" }}）"
             CastRuntime.captureEngine.isRunning -> "屏幕镜像推流中"
             dlnaSnap.transportState == "PLAYING" && dlnaSnap.currentTitle.isNotBlank() ->
                 "视频直推中：${dlnaSnap.currentTitle}"
-            dlnaSnap.running -> "后台常驻中（屏幕镜像 + 视频直推就绪）"
+            dlnaSnap.running -> "后台常驻中（屏幕镜像 + 后台虚拟屏 + 视频直推就绪）"
             else -> "后台服务运行中（车机播放不断流）"
         }
 

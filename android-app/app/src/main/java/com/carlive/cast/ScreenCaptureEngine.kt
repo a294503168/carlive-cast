@@ -112,6 +112,46 @@ class ScreenCaptureEngine(
     val isRunning: Boolean
         get() = running.get()
 
+    /**
+     * Publishes a JPEG frame coming from BgVirtualDisplayBridge into the shared live stream pipeline
+     * so WebSocket / MJPEG clients receive background VirtualDisplay frames seamlessly.
+     */
+    fun publishExternalFrame(jpegBytes: ByteArray, width: Int, height: Int) {
+        val nowMs = System.currentTimeMillis()
+        val sizeChanged = (width != captureWidth || height != captureHeight)
+        captureWidth = width
+        captureHeight = height
+        val packet = FramePacket(
+            id = frameIdGen.incrementAndGet(),
+            jpeg = jpegBytes,
+            width = width,
+            height = height,
+            timestampMs = nowMs
+        )
+        latestFrame.set(packet)
+        synchronized(frameSignal) {
+            frameSignal.notifyAll()
+        }
+        fpsCount++
+        if (fpsWindowStartMs == 0L) fpsWindowStartMs = nowMs
+        if (nowMs - fpsWindowStartMs >= 1000L) {
+            currentFps = ((fpsCount * 1000L) / (nowMs - fpsWindowStartMs)).toInt()
+            fpsCount = 0
+            fpsWindowStartMs = nowMs
+        }
+        if (sizeChanged) {
+            onStateChanged(true, width, height)
+        }
+    }
+
+    fun clearExternalFrames() {
+        if (!running.get()) {
+            latestFrame.set(null)
+            currentFps = 0
+            synchronized(frameSignal) { frameSignal.notifyAll() }
+        }
+    }
+
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
             stop()

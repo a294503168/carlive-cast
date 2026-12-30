@@ -5,6 +5,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -207,6 +208,15 @@ class MediaRepository(
         thumbCache.get(id)?.let { return it }
         val item = findById(id) ?: return null
         if (item.mimeType.startsWith("image/")) {
+            val decoded = decodeSampledImageThumbnail(item.uri, 320, 200)
+            if (decoded != null) {
+                val out = ByteArrayOutputStream()
+                decoded.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                decoded.recycle()
+                val bytes = out.toByteArray()
+                thumbCache.put(id, bytes)
+                return bytes
+            }
             val raw = try {
                 appContext.contentResolver.openInputStream(item.uri)?.use { it.readBytes() }
             } catch (_: Exception) {
@@ -216,14 +226,31 @@ class MediaRepository(
                 thumbCache.put(id, raw)
                 return raw
             }
+            return null
         }
         val bmp = extractThumbnail(item.uri) ?: return null
         val out = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 72, out)
+        bmp.compress(Bitmap.CompressFormat.JPEG, 74, out)
         bmp.recycle()
         val bytes = out.toByteArray()
         thumbCache.put(id, bytes)
         return bytes
+    }
+
+    private fun decodeSampledImageThumbnail(uri: Uri, reqW: Int, reqH: Int): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            appContext.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var inSample = 1
+            while ((bounds.outWidth / inSample) > reqW * 2 && (bounds.outHeight / inSample) > reqH * 2) {
+                inSample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = inSample }
+            appContext.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun extractThumbnail(uri: Uri): Bitmap? {
@@ -238,6 +265,8 @@ class MediaRepository(
         return try {
             retriever.setDataSource(appContext, uri)
             val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(-1L)
             if (frame != null) {
                 val scaled = Bitmap.createScaledBitmap(frame, 240, 150, true)
                 if (scaled !== frame) frame.recycle()

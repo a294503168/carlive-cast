@@ -34,7 +34,9 @@
     disconnectMode: 'carlive_disconnect_mode_v2',
     dlnaKeepOnStop: 'carlive_dlna_keep_on_stop',
     lastDlnaVideo: 'carlive_last_dlna_video_v1',
+    dlnaSaved: 'carlive_dlna_saved_v1',
     knownPhones: 'carlive_known_phones_v1',
+    carLinkMode: 'carlive_carlink_launch_mode',
   };
 
   // ==================== IndexedDB Offline Wallpaper Vault ====================
@@ -192,6 +194,7 @@
 
     mediaVideo: $('mediaVideo'),
     videoEmptyState: $('videoEmptyState'),
+    btnEmptyOpenSavedDlna: $('btnEmptyOpenSavedDlna'),
     btnEmptyOpenPhone: $('btnEmptyOpenPhone'),
     btnEmptyOpenStreams: $('btnEmptyOpenStreams'),
     localFileInputEmpty: $('localFileInputEmpty'),
@@ -202,14 +205,21 @@
     btnRetryPlay: $('btnRetryPlay'),
     btnErrorCloseVideo: $('btnErrorCloseVideo'),
 
-    // Video-Only HUD & Drawer
+    // Video-Only HUD, Right-Side DLNA Switcher & Drawer
     videoHudTop: $('videoHudTop'),
     videoHudBottom: $('videoHudBottom'),
     nowPlayingPill: $('nowPlayingPill'),
     playerSourceBadge: $('playerSourceBadge'),
     playerTitle: $('playerTitle'),
+    btnSaveDlnaStream: $('btnSaveDlnaStream'),
     btnToggleDrawer: $('btnToggleDrawer'),
     btnStopVideo: $('btnStopVideo'),
+    dlnaRightSwitcher: $('dlnaRightSwitcher'),
+    btnToggleDlnaQuick: $('btnToggleDlnaQuick'),
+    dlnaQuickCount: $('dlnaQuickCount'),
+    dlnaQuickPanel: $('dlnaQuickPanel'),
+    btnQuickSaveDlna: $('btnQuickSaveDlna'),
+    dlnaQuickList: $('dlnaQuickList'),
     seekRow: $('seekRow'),
     seekSlider: $('seekSlider'),
     timeCurrent: $('timeCurrent'),
@@ -231,6 +241,8 @@
     btnRefreshPhoneMedia: $('btnRefreshPhoneMedia'),
     localFileInput: $('localFileInput'),
     phoneMediaList: $('phoneMediaList'),
+    btnSaveCurrentInDrawer: $('btnSaveCurrentInDrawer'),
+    dlnaSavedList: $('dlnaSavedList'),
     addUrlForm: $('addUrlForm'),
     inputStreamTitle: $('inputStreamTitle'),
     inputStreamUrl: $('inputStreamUrl'),
@@ -261,9 +273,13 @@
     customWallpaperList: $('customWallpaperList'),
     wallpaperGrid: $('wallpaperGrid'),
 
-    // CarLink & Phone Music Modal
+    // CarLink, Background VirtualDisplay & Phone Music Modal
     carLinkModal: $('carLinkModal'),
     carLinkTouchBadge: $('carLinkTouchBadge'),
+    bgVdStatusChip: $('bgVdStatusChip'),
+    btnCarLinkModeBg: $('btnCarLinkModeBg'),
+    btnCarLinkModeFg: $('btnCarLinkModeFg'),
+    btnStopBgVd: $('btnStopBgVd'),
     carLinkAppGrid: $('carLinkAppGrid'),
     btnRefreshCarLink: $('btnRefreshCarLink'),
     btnCloseCarLink: $('btnCloseCarLink'),
@@ -271,6 +287,25 @@
     btnPhoneMusicPlay: $('btnPhoneMusicPlay'),
     btnPhoneMusicNext: $('btnPhoneMusicNext'),
     btnPhoneMusicMute: $('btnPhoneMusicMute'),
+
+    // Save & Name DLNA Modal
+    saveDlnaModal: $('saveDlnaModal'),
+    saveDlnaTitle: $('saveDlnaTitle'),
+    btnCloseSaveDlna: $('btnCloseSaveDlna'),
+    saveDlnaForm: $('saveDlnaForm'),
+    inputSaveDlnaName: $('inputSaveDlnaName'),
+    saveDlnaUrlPreview: $('saveDlnaUrlPreview'),
+    btnCancelSaveDlna: $('btnCancelSaveDlna'),
+    btnConfirmSaveDlna: $('btnConfirmSaveDlna'),
+
+    // Security PIN Lock Modal
+    pinLockModal: $('pinLockModal'),
+    pinLockSub: $('pinLockSub'),
+    pinDotsRow: $('pinDotsRow'),
+    pinErrorText: $('pinErrorText'),
+    pinNumpad: $('pinNumpad'),
+    btnPinClear: $('btnPinClear'),
+    btnPinBackspace: $('btnPinBackspace'),
 
     // Settings, M3U & Manual Phone Switch Modals
     settingsModal: $('settingsModal'),
@@ -350,12 +385,20 @@
     })(),
     lanScanRunning: false,
 
-    // Mirror State
+    // Mirror & Background VirtualDisplay State
+    authToken: sessionStorage.getItem('carlive_auth_token') || '',
+    authRequired: false,
+    pinBuffer: '',
+    pinSubmitting: false,
+
     transport: localStorage.getItem(STORAGE_KEYS.transport) || 'ws',
     ws: null,
     wsReconnectTimer: null,
     mirrorConnected: false,
     mirrorActive: false,
+    mirrorMode: 'screen_mirror', // 'screen_mirror' | 'bg_virtual'
+    bgVirtualDisplay: { active: false, displayId: -1, activePackage: '', activeAppName: '' },
+    carLinkLaunchMode: localStorage.getItem(STORAGE_KEYS.carLinkMode) || 'bg',
     capturedContentVisible: true,
     mirrorFrozen: false,
     mirrorFloating: false,
@@ -405,7 +448,17 @@
     videoHudVisible: true,
     videoHudTimer: null,
 
-    // DLNA Direct-First Continuity State
+    // DLNA Direct-First Continuity & Saved Named Streams State
+    dlnaSaved: (() => {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.dlnaSaved) || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) { return []; }
+    })(),
+    editingDlnaId: null,
+    pendingSaveDlnaUrl: '',
+    pendingSaveDlnaIsHls: false,
+    pendingSaveDlnaTag: 'DLNA 收藏',
     dlnaActive: false,
     dlnaSessionId: 0,
     dlnaAutoMuted: false,
@@ -661,7 +714,131 @@
 
   function buildWsUrl() {
     const proto = state.activeHost === location.host && location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${state.activeHost || location.host}/ws/screen`;
+    const tokenQ = state.authToken ? `?token=${encodeURIComponent(state.authToken)}` : '';
+    return `${proto}//${state.activeHost || location.host}/ws/screen${tokenQ}`;
+  }
+
+  async function authFetch(url, options = {}) {
+    const headers = new Headers(options.headers || {});
+    if (state.authToken) headers.set('X-Cast-Token', state.authToken);
+    const resp = await fetch(url, { ...options, headers, credentials: 'same-origin' });
+    if (resp.status === 401) {
+      showPinLockModal('会话已过期或需要验证，请输入手机端 6 位连接码');
+    }
+    return resp;
+  }
+
+  // ==================== Security PIN Pairing Controller ====================
+  function renderPinBoxes() {
+    if (!el.pinDotsRow) return;
+    const boxes = el.pinDotsRow.querySelectorAll('.pin-box');
+    boxes.forEach((box, idx) => {
+      const ch = state.pinBuffer[idx] || '';
+      box.textContent = ch ? '●' : '';
+      box.classList.toggle('filled', !!ch);
+    });
+  }
+
+  function showPinLockModal(subText = null) {
+    state.authRequired = true;
+    state.pinBuffer = '';
+    renderPinBoxes();
+    if (subText && el.pinLockSub) el.pinLockSub.textContent = subText;
+    el.pinLockModal.classList.remove('hidden');
+  }
+
+  function hidePinLockModal() {
+    state.authRequired = false;
+    state.pinBuffer = '';
+    renderPinBoxes();
+    el.pinErrorText.classList.add('hidden');
+    el.pinLockModal.classList.add('hidden');
+  }
+
+  async function submitPinPairing(pinCode, silentError = false) {
+    if (state.pinSubmitting) return false;
+    const clean = String(pinCode || '').trim();
+    if (clean.length !== 6) return false;
+    state.pinSubmitting = true;
+    el.pinErrorText.classList.add('hidden');
+    try {
+      const resp = await fetch(apiUrl('/api/auth/pair'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: clean }),
+        credentials: 'same-origin',
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.ok && data.token) {
+        state.authToken = data.token;
+        try { sessionStorage.setItem('carlive_auth_token', data.token); } catch (_) {}
+        hidePinLockModal();
+        showToast('安全连接码验证成功');
+        onAuthenticatedReady();
+        return true;
+      }
+      if (!silentError) {
+        el.pinErrorText.textContent = data.message || '连接码验证失败，请核对手机端 6 位数字';
+        el.pinErrorText.classList.remove('hidden');
+      }
+      state.pinBuffer = '';
+      renderPinBoxes();
+      return false;
+    } catch (_) {
+      if (!silentError) {
+        el.pinErrorText.textContent = '无法连接手机验证服务，请确认局域网畅通';
+        el.pinErrorText.classList.remove('hidden');
+      }
+      return false;
+    } finally {
+      state.pinSubmitting = false;
+    }
+  }
+
+  async function ensureAuthenticated() {
+    // 1. Auto-pair if opened from phone QR code (?pin=XXXXXX), then immediately scrub PIN from URL bar!
+    try {
+      const params = new URLSearchParams(location.search);
+      const urlPin = (params.get('pin') || '').trim();
+      if (/^\d{6}$/.test(urlPin)) {
+        params.delete('pin');
+        const cleanUrl = location.pathname + (params.toString() ? `?${params.toString()}` : '') + location.hash;
+        history.replaceState(null, '', cleanUrl);
+        const paired = await submitPinPairing(urlPin, true);
+        if (paired) return true;
+      }
+    } catch (_) {}
+
+    // 2. Check auth state from phone server
+    try {
+      const headers = new Headers();
+      if (state.authToken) headers.set('X-Cast-Token', state.authToken);
+      const resp = await fetch(apiUrl('/api/auth/state'), { headers, credentials: 'same-origin', cache: 'no-store' });
+      if (!resp.ok) return true; // Offline wallpaper mode
+      const info = await resp.json();
+      if (info.phoneName) {
+        state.phoneName = info.phoneName;
+        if (el.standbyDeviceName) el.standbyDeviceName.textContent = info.phoneName;
+      }
+      if (info.pinRequired && !info.authenticated) {
+        showPinLockModal(`请输入「${info.phoneName || '手机'}」上显示的 6 位安全连接码`);
+        return false;
+      }
+      hidePinLockModal();
+      return true;
+    } catch (_) {
+      return true; // Offline mode: keep pure wallpaper working!
+    }
+  }
+
+  function onAuthenticatedReady() {
+    fetchStatus();
+    loadPhoneMedia();
+    loadPhoneWallpapers();
+    loadStreamsFromServer();
+    loadSavedDlnaStreams();
+    loadCarLinkApps();
+    startMirrorStream();
   }
 
   function rememberPhoneHost(host, name) {
@@ -953,6 +1130,7 @@
       el.playerLoader.classList.add('hidden');
       el.playerErrorOverlay.classList.add('hidden');
     }
+    updateDlnaSaveAndQuickUi();
   }
 
   // ==================== Theme & Layout ====================
@@ -980,7 +1158,8 @@
     if (tabName) {
       document.querySelectorAll('.drawer-tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tabName));
       document.querySelectorAll('.drawer-pane').forEach((p) => p.classList.remove('active'));
-      const pane = $(tabName === 'streams' ? 'tabStreams' : 'tabPhone');
+      const paneId = tabName === 'streams' ? 'tabStreams' : (tabName === 'dlna' ? 'tabDlnaSaved' : 'tabPhone');
+      const pane = $(paneId);
       if (pane) pane.classList.add('active');
     }
     wakeVideoHud(false);
@@ -1419,7 +1598,7 @@
         el.mirrorStandby.classList.remove('hidden');
         updateMirrorStatus('offline', '等待投屏');
       };
-      el.mirrorMjpeg.src = apiUrl(`/stream.mjpeg?t=${Date.now()}`);
+      el.mirrorMjpeg.src = apiUrl(`/stream.mjpeg?t=${Date.now()}${state.authToken ? `&token=${encodeURIComponent(state.authToken)}` : ''}`);
       return;
     }
 
@@ -1491,9 +1670,16 @@
         state.phoneWidth = msg.width; state.phoneHeight = msg.height;
         if (state.widthMode === 'auto') updateMirrorWidth();
       }
+      if (msg.mirrorMode) {
+        state.mirrorMode = msg.mirrorMode;
+      }
+      if (msg.bgVirtualDisplay) {
+        state.bgVirtualDisplay = msg.bgVirtualDisplay;
+        updateBgVirtualDisplayUi();
+      }
       if (typeof msg.capturedContentVisible === 'boolean') {
         state.capturedContentVisible = msg.capturedContentVisible;
-        const showBgBanner = msg.mirrorActive !== false && !msg.capturedContentVisible;
+        const showBgBanner = msg.mirrorActive !== false && state.mirrorMode !== 'bg_virtual' && !msg.capturedContentVisible;
         el.mirrorBgPausedBanner.classList.toggle('hidden', !showBgBanner);
       }
       if (msg.mirrorActive === false) {
@@ -1503,6 +1689,9 @@
         updateMirrorStatus('connecting', '待屏幕镜像');
         const reason = state.playerMode === 'video' ? '屏幕镜像已停 · 视频继续播' : '屏幕镜像已停止 · 保持壁纸';
         handleMirrorStoppedOrOffline(reason, false);
+      } else if (msg.mirrorMode === 'bg_virtual') {
+        const appName = (msg.bgVirtualDisplay && msg.bgVirtualDisplay.activeAppName) || '独立后台屏';
+        updateMirrorStatus('connected', `后台流转·${appName}`);
       }
       if (typeof msg.touchControlEnabled === 'boolean') {
         state.touchServiceEnabled = msg.touchControlEnabled;
@@ -1586,8 +1775,13 @@
       return;
     }
 
+    if (msg.type === 'dlna_saved_updated') {
+      loadSavedDlnaStreams();
+      return;
+    }
+
     if (msg.type === 'playlist_updated') {
-      loadStreamsFromServer(); loadPhoneMedia(); loadPhoneWallpapers();
+      loadStreamsFromServer(); loadPhoneMedia(); loadPhoneWallpapers(); loadSavedDlnaStreams();
     }
   }
 
@@ -1793,17 +1987,31 @@
     el.mirrorViewport.addEventListener('pointercancel', onUpOrCancel);
   }
 
+  function updateBgVirtualDisplayUi() {
+    const active = !!(state.bgVirtualDisplay && state.bgVirtualDisplay.active);
+    if (el.bgVdStatusChip) {
+      el.bgVdStatusChip.classList.toggle('active', active);
+      el.bgVdStatusChip.textContent = active
+        ? `虚拟屏 #${state.bgVirtualDisplay.displayId} 运行中 · ${state.bgVirtualDisplay.activeAppName || '独立运行'}`
+        : '后台虚拟屏未开启（需先在手机端配对本机无线调试）';
+    }
+    if (el.btnStopBgVd) el.btnStopBgVd.classList.toggle('hidden', !active);
+    if (el.btnCarLinkModeBg) el.btnCarLinkModeBg.classList.toggle('primary', state.carLinkLaunchMode === 'bg');
+    if (el.btnCarLinkModeFg) el.btnCarLinkModeFg.classList.toggle('primary', state.carLinkLaunchMode === 'fg');
+  }
+
   function openCarLinkModal() {
     shrinkMasterRailToOrb();
     closeWallpaperRightPanel();
     closeMirrorMoreMenu();
+    updateBgVirtualDisplayUi();
     el.carLinkModal.classList.remove('hidden');
     loadCarLinkApps();
   }
 
   async function loadCarLinkApps() {
     try {
-      const resp = await fetch(apiUrl('/api/carlink/apps'));
+      const resp = await authFetch(apiUrl('/api/carlink/apps'));
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const list = await resp.json();
       state.carLinkApps = Array.isArray(list) ? list : [];
@@ -1837,29 +2045,56 @@
 
   async function launchPhoneApp(packageName, name) {
     el.carLinkModal.classList.add('hidden');
+    const useBg = state.carLinkLaunchMode === 'bg' && packageName !== 'com.miui.carlink';
+    if (useBg) {
+      showToast(`正在后台虚拟屏启动「${name}」（手机锁屏/切微信不冻结）…`);
+      try {
+        const resp = await authFetch(apiUrl('/api/vdisplay/launch'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ packageName, name }),
+        });
+        const data = await resp.json();
+        if (data.bgVirtualDisplay) {
+          state.bgVirtualDisplay = data.bgVirtualDisplay;
+          updateBgVirtualDisplayUi();
+        }
+        if (data.message) showToast(data.message, 3800);
+        return;
+      } catch (_) {
+        showToast('后台虚拟屏指令发送失败，请检查局域网连接');
+        return;
+      }
+    }
+
     showToast(`正在手机端启动「${name}」…`);
-    if (sendWsCommand({ type: 'launch_app', packageName })) return;
+    if (sendWsCommand({ type: 'launch_app', packageName, name, inBackground: false })) return;
     try {
-      const resp = await fetch(apiUrl('/api/carlink/launch'), {
+      const resp = await authFetch(apiUrl('/api/carlink/launch'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ packageName }),
       });
       const data = await resp.json();
-      if (data.message) showToast(data.message, 3400);
+      if (data.message) showToast(data.message, 3800);
     } catch (_) { showToast('启动指令发送失败，请检查与手机的局域网连接'); }
   }
 
   // ==================== Server REST API ====================
   async function fetchStatus() {
     try {
-      const resp = await fetch(apiUrl('/api/status'));
+      const resp = await authFetch(apiUrl('/api/status'));
       if (!resp.ok) return;
       const data = await resp.json();
       if (data.phoneName) {
         state.phoneName = data.phoneName;
         el.standbyDeviceName.textContent = data.phoneName;
         rememberPhoneHost(state.activeHost, data.phoneName);
+      }
+      if (data.mirrorMode) state.mirrorMode = data.mirrorMode;
+      if (data.bgVirtualDisplay) {
+        state.bgVirtualDisplay = data.bgVirtualDisplay;
+        updateBgVirtualDisplayUi();
       }
       if (typeof data.touchControlEnabled === 'boolean') {
         state.touchServiceEnabled = data.touchControlEnabled;
@@ -1897,7 +2132,7 @@
     state.config = { ...state.config, ...partial };
     syncConfigPills();
     try {
-      await fetch(apiUrl('/api/config'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state.config) });
+      await authFetch(apiUrl('/api/config'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state.config) });
       const resLabel = state.config.maxSide === 0 ? '自动适配界面' : `${state.config.maxSide}p`;
       showToast(`已应用投屏参数：${resLabel} · ${state.config.fps}Hz · 画质 ${state.config.quality}%`);
       if (state.config.maxSide === 0) scheduleViewportHint(true);
@@ -2018,7 +2253,7 @@
   async function loadPhoneWallpapers() {
     await refreshOfflineWallpapers();
     try {
-      const resp = await fetch(apiUrl('/api/wallpapers'));
+      const resp = await authFetch(apiUrl('/api/wallpapers'));
       if (resp.ok) {
         const list = await resp.json();
         state.phoneWallpapers = (Array.isArray(list) ? list : []).map((w) => ({
@@ -2288,9 +2523,229 @@
   }
 
   function getActiveList() {
+    if (state.currentListType === 'dlna') return state.dlnaSaved;
     if (state.currentListType === 'streams') return state.streams;
     if (state.currentListType === 'local') return state.localMedia;
     return state.phoneMedia;
+  }
+
+  // ==================== DLNA Saved Named Streams & Right-Side Switcher ====================
+  function getCurrentSaveableDlnaInfo() {
+    const tr = state.currentTrack;
+    if (!tr) return null;
+    const url = (tr.directUrl || tr.url || '').trim();
+    if (!/^https?:\/\//i.test(url)) return null;
+    return {
+      title: tr.title || '收藏推流',
+      url,
+      isHls: !!tr.isHls || /\.m3u8(\?.*)?$/i.test(url),
+    };
+  }
+
+  function updateDlnaSaveAndQuickUi() {
+    const saveable = state.playerMode === 'video' ? getCurrentSaveableDlnaInfo() : null;
+    if (el.btnSaveDlnaStream) {
+      el.btnSaveDlnaStream.classList.toggle('hidden', !saveable);
+      if (saveable) {
+        const alreadySaved = state.dlnaSaved.some((s) => s.url === saveable.url);
+        el.btnSaveDlnaStream.innerHTML = alreadySaved ? '<span>★ 已收藏/重命名</span>' : '<span>★ 保存推流</span>';
+      }
+    }
+    const showQuick = state.dlnaSaved.length > 0 && !isShowingWallpaper() && state.layoutMode !== 'mirror-only';
+    if (el.dlnaRightSwitcher) {
+      el.dlnaRightSwitcher.classList.toggle('hidden', !showQuick);
+      if (!showQuick) el.dlnaRightSwitcher.classList.remove('expanded');
+    }
+    if (el.dlnaQuickCount) {
+      el.dlnaQuickCount.textContent = `推流(${state.dlnaSaved.length})`;
+    }
+    if (el.btnQuickSaveDlna) {
+      el.btnQuickSaveDlna.classList.toggle('hidden', !saveable);
+    }
+  }
+
+  function openSaveDlnaModal(existingItem = null) {
+    if (existingItem) {
+      state.editingDlnaId = existingItem.id;
+      state.pendingSaveDlnaUrl = existingItem.url;
+      state.pendingSaveDlnaIsHls = !!existingItem.isHls;
+      state.pendingSaveDlnaTag = existingItem.tag || 'DLNA 收藏';
+      el.saveDlnaTitle.textContent = '重命名收藏推流';
+      el.inputSaveDlnaName.value = existingItem.title || '';
+      el.btnConfirmSaveDlna.textContent = '保存新名称';
+    } else {
+      const cur = getCurrentSaveableDlnaInfo();
+      if (!cur) {
+        showToast('当前没有可保存的网络/DLNA 推流（本地文件无需保存）');
+        return;
+      }
+      const existing = state.dlnaSaved.find((x) => x.url === cur.url);
+      state.editingDlnaId = existing ? existing.id : null;
+      state.pendingSaveDlnaUrl = cur.url;
+      state.pendingSaveDlnaIsHls = cur.isHls;
+      state.pendingSaveDlnaTag = existing ? (existing.tag || 'DLNA 收藏') : 'DLNA 收藏';
+      el.saveDlnaTitle.textContent = existing ? '更新已收藏的推流名称' : '保存并命名当前 DLNA 推流';
+      el.inputSaveDlnaName.value = existing ? existing.title : cur.title;
+      el.btnConfirmSaveDlna.textContent = '★ 保存到右侧列表';
+    }
+    el.saveDlnaUrlPreview.textContent = state.pendingSaveDlnaUrl;
+    document.querySelectorAll('.save-tag-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tag === state.pendingSaveDlnaTag);
+    });
+    el.saveDlnaModal.classList.remove('hidden');
+    setTimeout(() => { el.inputSaveDlnaName.focus(); el.inputSaveDlnaName.select(); }, 60);
+  }
+
+  async function loadSavedDlnaStreams() {
+    let loaded = null;
+    try {
+      const resp = await authFetch(apiUrl('/api/dlna/saved'));
+      if (resp.ok) loaded = await resp.json();
+    } catch (_) {}
+    if (Array.isArray(loaded)) {
+      // Merge server + offline-local saved items by URL so nothing saved offline is lost
+      const map = new Map();
+      loaded.forEach((item) => {
+        if (item && item.url) map.set(item.url, normalizeSavedDlnaItem(item));
+      });
+      state.dlnaSaved.forEach((localItem) => {
+        if (localItem && localItem.url && !map.has(localItem.url)) {
+          map.set(localItem.url, normalizeSavedDlnaItem(localItem));
+        }
+      });
+      state.dlnaSaved = Array.from(map.values()).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+      try { localStorage.setItem(STORAGE_KEYS.dlnaSaved, JSON.stringify(state.dlnaSaved)); } catch (_) {}
+    } else {
+      try {
+        const local = JSON.parse(localStorage.getItem(STORAGE_KEYS.dlnaSaved) || '[]');
+        state.dlnaSaved = Array.isArray(local) ? local.map(normalizeSavedDlnaItem) : [];
+      } catch (_) { state.dlnaSaved = []; }
+    }
+    renderSavedDlnaLists();
+  }
+
+  function normalizeSavedDlnaItem(item) {
+    const url = String(item.url || '').trim();
+    const isHls = !!item.isHls || /\.m3u8(\?.*)?$/i.test(url);
+    return {
+      id: String(item.id || `dlna_saved_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+      title: String(item.title || '收藏推流').trim().slice(0, 60),
+      url,
+      directUrl: url,
+      isHls,
+      isDlna: true,
+      tag: String(item.tag || 'DLNA 收藏').trim().slice(0, 20),
+      savedAt: Number(item.savedAt || Date.now()),
+      sourceLabel: `${item.tag || 'DLNA 收藏'} · 独立直连`,
+    };
+  }
+
+  async function persistSavedDlnaStreams() {
+    try { localStorage.setItem(STORAGE_KEYS.dlnaSaved, JSON.stringify(state.dlnaSaved)); } catch (_) {}
+    renderSavedDlnaLists();
+    try {
+      await authFetch(apiUrl('/api/dlna/saved'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(state.dlnaSaved),
+      });
+    } catch (_) {}
+  }
+
+  function playSavedDlnaItem(item, idx) {
+    if (!item || !item.url) return;
+    const canNativeHls = !!(el.mediaVideo.canPlayType && el.mediaVideo.canPlayType('application/vnd.apple.mpegurl'));
+    state.dlnaPlaybackSource = 'direct';
+    state.dlnaNativeHlsTried = item.isHls && canNativeHls;
+    state.dlnaHlsFallbackTried = false;
+    state.dlnaRelayTried = true; // Saved items play direct independent URL
+    state.dlnaDirectMidRetryTried = false;
+    state.dlnaSavedTime = 0;
+
+    if (state.layoutMode === 'mirror-only' || state.layoutMode === 'wallpaper-only') {
+      setLayoutMode(state.mirrorActive ? 'split' : 'video-only');
+    }
+    playTrack({
+      ...item,
+      preferNativeHls: item.isHls && canNativeHls,
+      sourceLabel: `${item.tag || 'DLNA 收藏'} · 独立直连`,
+    }, 'dlna', idx);
+    showToast(`已切换推流：${item.title}`);
+  }
+
+  function renderSavedDlnaLists() {
+    updateDlnaSaveAndQuickUi();
+
+    // 1. Right Drawer "★ 收藏推流" Tab
+    if (el.dlnaSavedList) {
+      if (!state.dlnaSaved.length) {
+        el.dlnaSavedList.innerHTML = '<div class="empty-hint">暂无收藏推流。在 DLNA 视频直推播放时点顶部「★ 保存推流」命名收藏，即可在此或右侧悬浮栏一键切换（断联也能独立播）。</div>';
+      } else {
+        el.dlnaSavedList.innerHTML = state.dlnaSaved.map((item, idx) => {
+          const isPlaying = state.currentTrack && (state.currentTrack.id === item.id || state.currentTrack.directUrl === item.url || state.currentTrack.url === item.url);
+          const timeStr = new Date(item.savedAt || Date.now()).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+          return `
+          <div class="media-item ${isPlaying ? 'playing' : ''}" data-didx="${idx}">
+            <div class="media-thumb">★</div>
+            <div class="media-meta">
+              <div class="media-title">${escapeHtml(item.title)}</div>
+              <div class="media-sub">${escapeHtml([item.tag || 'DLNA 收藏', item.isHls ? 'HLS' : 'MP4', timeStr].join(' · '))}</div>
+            </div>
+            <div class="media-item-actions">
+              <button class="media-action-btn rename-dlna-btn" data-didx="${idx}" title="重命名">✎</button>
+              <button class="media-del-btn del-dlna-btn" data-didx="${idx}" title="删除">✕</button>
+            </div>
+          </div>`;
+        }).join('');
+
+        el.dlnaSavedList.querySelectorAll('.media-item').forEach((node) => {
+          node.addEventListener('click', (e) => {
+            if (e.target.closest('button')) return;
+            const idx = parseInt(node.dataset.didx, 10);
+            playSavedDlnaItem(state.dlnaSaved[idx], idx);
+            closePlaylistDrawer(true);
+          });
+        });
+        el.dlnaSavedList.querySelectorAll('.rename-dlna-btn').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const item = state.dlnaSaved[parseInt(btn.dataset.didx, 10)];
+            if (item) openSaveDlnaModal(item);
+          });
+        });
+        el.dlnaSavedList.querySelectorAll('.del-dlna-btn').forEach((btn) => {
+          btn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const idx = parseInt(btn.dataset.didx, 10);
+            const removed = state.dlnaSaved.splice(idx, 1)[0];
+            await persistSavedDlnaStreams();
+            showToast(`已移除收藏推流：${removed ? removed.title : ''}`);
+          });
+        });
+      }
+    }
+
+    // 2. Floating Right-Side Quick-Switcher List
+    if (el.dlnaQuickList) {
+      el.dlnaQuickList.innerHTML = state.dlnaSaved.map((item, idx) => {
+        const isPlaying = state.currentTrack && (state.currentTrack.id === item.id || state.currentTrack.directUrl === item.url || state.currentTrack.url === item.url);
+        return `
+        <button type="button" class="dlna-quick-item ${isPlaying ? 'playing' : ''}" data-qidx="${idx}">
+          <span>${isPlaying ? '▶' : '★'}</span>
+          <div class="dlna-quick-item-info">
+            <div class="dlna-quick-item-title">${escapeHtml(item.title)}</div>
+            <div class="dlna-quick-item-meta">${escapeHtml(item.tag || 'DLNA 收藏')} · ${item.isHls ? 'HLS' : '直连视频'}</div>
+          </div>
+        </button>`;
+      }).join('');
+      el.dlnaQuickList.querySelectorAll('.dlna-quick-item').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = parseInt(btn.dataset.qidx, 10);
+          playSavedDlnaItem(state.dlnaSaved[idx], idx);
+          el.dlnaRightSwitcher.classList.remove('expanded');
+        });
+      });
+    }
   }
 
   function playStep(delta) {
@@ -2375,7 +2830,7 @@
   // ==================== Video-Only Media & Streams Lists ====================
   async function loadPhoneMedia() {
     try {
-      const resp = await fetch(apiUrl('/api/media/list'));
+      const resp = await authFetch(apiUrl('/api/media/list'));
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const list = await resp.json();
       state.phoneMedia = (Array.isArray(list) ? list : []).map((m) => ({
@@ -2425,7 +2880,7 @@
 
   async function loadStreamsFromServer() {
     let loaded = null;
-    try { const resp = await fetch(apiUrl('/api/playlist')); if (resp.ok) loaded = await resp.json(); } catch (_) {}
+    try { const resp = await authFetch(apiUrl('/api/playlist')); if (resp.ok) loaded = await resp.json(); } catch (_) {}
     if (Array.isArray(loaded)) {
       state.streams = loaded.map((item) => ({
         id: String(item.id || Date.now() + Math.random()), title: item.title || '自定义流媒体',
@@ -2441,7 +2896,7 @@
 
   async function saveStreamsToServer() {
     localStorage.setItem(STORAGE_KEYS.streams, JSON.stringify(state.streams));
-    try { await fetch(apiUrl('/api/playlist'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state.streams) }); } catch (_) {}
+    try { await authFetch(apiUrl('/api/playlist'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state.streams) }); } catch (_) {}
   }
 
   function renderStreamList() {
@@ -2499,7 +2954,7 @@
     return items;
   }
 
-  function highlightPlayingItems() { renderPhoneMediaList(); renderStreamList(); }
+  function highlightPlayingItems() { renderPhoneMediaList(); renderStreamList(); renderSavedDlnaLists(); }
 
   function handleLocalFilesSelected(files) {
     if (!files.length) return;
@@ -2706,15 +3161,102 @@
     document.addEventListener('fullscreenchange', syncFullscreenButtons);
     document.addEventListener('webkitfullscreenchange', syncFullscreenButtons);
 
-    // CarLink & Phone Music Modal
+    // CarLink, Background VirtualDisplay & Phone Music Modal
     el.btnCarLinkApps.addEventListener('click', openCarLinkModal);
     el.btnCloseCarLink.addEventListener('click', () => el.carLinkModal.classList.add('hidden'));
     el.carLinkModal.addEventListener('click', (e) => { if (e.target === el.carLinkModal) el.carLinkModal.classList.add('hidden'); });
     el.btnRefreshCarLink.addEventListener('click', () => loadCarLinkApps().then(() => showToast('已重新扫描手机车联应用')));
+    el.btnCarLinkModeBg.addEventListener('click', () => {
+      state.carLinkLaunchMode = 'bg';
+      localStorage.setItem(STORAGE_KEYS.carLinkMode, 'bg');
+      updateBgVirtualDisplayUi();
+      showToast('已切换：点击应用将在独立后台虚拟屏启动（不冻结）');
+    });
+    el.btnCarLinkModeFg.addEventListener('click', () => {
+      state.carLinkLaunchMode = 'fg';
+      localStorage.setItem(STORAGE_KEYS.carLinkMode, 'fg');
+      updateBgVirtualDisplayUi();
+      showToast('已切换：点击应用将在手机前台打开');
+    });
+    el.btnStopBgVd.addEventListener('click', async () => {
+      try {
+        await authFetch(apiUrl('/api/vdisplay/stop'), { method: 'POST' });
+        state.bgVirtualDisplay = { active: false, displayId: -1, activePackage: '', activeAppName: '' };
+        updateBgVirtualDisplayUi();
+        showToast('已销毁后台虚拟屏');
+      } catch (_) {}
+    });
     el.btnPhoneMusicPrev.addEventListener('click', () => { sendPhoneMediaAction('prev'); showToast('手机音乐：上一曲'); });
     el.btnPhoneMusicPlay.addEventListener('click', () => { sendPhoneMediaAction('play_pause'); showToast('手机音乐：播放 / 暂停'); });
     el.btnPhoneMusicNext.addEventListener('click', () => { sendPhoneMediaAction('next'); showToast('手机音乐：下一曲'); });
     el.btnPhoneMusicMute.addEventListener('click', () => { sendPhoneMediaAction('mute'); showToast('手机音乐：静音切换'); });
+
+    // Security PIN Lock Numpad Events
+    el.pinNumpad.querySelectorAll('.pin-key[data-digit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (state.pinBuffer.length >= 6) return;
+        state.pinBuffer += btn.dataset.digit;
+        renderPinBoxes();
+        if (state.pinBuffer.length === 6) submitPinPairing(state.pinBuffer);
+      });
+    });
+    el.btnPinClear.addEventListener('click', () => {
+      state.pinBuffer = '';
+      el.pinErrorText.classList.add('hidden');
+      renderPinBoxes();
+    });
+    el.btnPinBackspace.addEventListener('click', () => {
+      state.pinBuffer = state.pinBuffer.slice(0, -1);
+      renderPinBoxes();
+    });
+
+    // Save & Name DLNA Modal + Right-Side Quick Switcher Events
+    el.btnSaveDlnaStream.addEventListener('click', (e) => { e.stopPropagation(); openSaveDlnaModal(null); });
+    el.btnSaveCurrentInDrawer.addEventListener('click', () => openSaveDlnaModal(null));
+    el.btnQuickSaveDlna.addEventListener('click', () => openSaveDlnaModal(null));
+    el.btnToggleDlnaQuick.addEventListener('click', (e) => {
+      e.stopPropagation();
+      el.dlnaRightSwitcher.classList.toggle('expanded');
+    });
+    const closeSaveDlna = () => el.saveDlnaModal.classList.add('hidden');
+    el.btnCloseSaveDlna.addEventListener('click', closeSaveDlna);
+    el.btnCancelSaveDlna.addEventListener('click', closeSaveDlna);
+    el.saveDlnaModal.addEventListener('click', (e) => { if (e.target === el.saveDlnaModal) closeSaveDlna(); });
+    document.querySelectorAll('.save-tag-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.pendingSaveDlnaTag = btn.dataset.tag || 'DLNA 收藏';
+        document.querySelectorAll('.save-tag-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+    el.saveDlnaForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const title = el.inputSaveDlnaName.value.trim();
+      if (!title || !state.pendingSaveDlnaUrl) return;
+      if (state.editingDlnaId) {
+        const target = state.dlnaSaved.find((x) => x.id === state.editingDlnaId);
+        if (target) {
+          target.title = title;
+          target.tag = state.pendingSaveDlnaTag || target.tag || 'DLNA 收藏';
+          target.sourceLabel = `${target.tag} · 独立直连`;
+        }
+      } else {
+        state.dlnaSaved.unshift(normalizeSavedDlnaItem({
+          id: `dlna_saved_${Date.now()}`,
+          title,
+          url: state.pendingSaveDlnaUrl,
+          isHls: state.pendingSaveDlnaIsHls,
+          tag: state.pendingSaveDlnaTag || 'DLNA 收藏',
+          savedAt: Date.now(),
+        }));
+      }
+      if (state.currentTrack && (state.currentTrack.directUrl === state.pendingSaveDlnaUrl || state.currentTrack.url === state.pendingSaveDlnaUrl)) {
+        state.currentTrack.title = title;
+        el.playerTitle.textContent = title;
+      }
+      await persistSavedDlnaStreams();
+      closeSaveDlna();
+      showToast(`已保存推流「${title}」，可在右侧随时切换`);
+    });
 
     // Manual Phone Switch Modal
     el.btnOpenPhoneSwitchFromSettings.addEventListener('click', () => {
@@ -2806,6 +3348,9 @@
       if (!el.mirrorMoreMenu.classList.contains('hidden') && !e.target.closest('#mirrorMoreMenu') && !e.target.closest('#btnMirrorMore')) {
         closeMirrorMoreMenu(); resetMirrorHudTimer();
       }
+      if (el.dlnaRightSwitcher && el.dlnaRightSwitcher.classList.contains('expanded') && !e.target.closest('#dlnaRightSwitcher')) {
+        el.dlnaRightSwitcher.classList.remove('expanded');
+      }
     });
 
     // Brightness Mode, Sliders & Clock Size
@@ -2851,6 +3396,7 @@
     el.btnCloseDrawer.addEventListener('click', () => closePlaylistDrawer());
     el.btnStopVideo.addEventListener('click', () => { stopVideoPlayback(); showToast('已关闭视频'); });
 
+    el.btnEmptyOpenSavedDlna.addEventListener('click', () => openPlaylistDrawer('dlna'));
     el.btnEmptyOpenPhone.addEventListener('click', () => openPlaylistDrawer('phone'));
     el.btnEmptyOpenStreams.addEventListener('click', () => openPlaylistDrawer('streams'));
     el.localFileInputEmpty.addEventListener('change', (e) => { handleLocalFilesSelected(Array.from(e.target.files || [])); e.target.value = ''; });
@@ -2887,7 +3433,8 @@
         document.querySelectorAll('.drawer-tab').forEach((t) => t.classList.remove('active'));
         document.querySelectorAll('.drawer-pane').forEach((p) => p.classList.remove('active'));
         tab.classList.add('active');
-        const pane = $(tab.dataset.tab === 'streams' ? 'tabStreams' : 'tabPhone');
+        const paneId = tab.dataset.tab === 'streams' ? 'tabStreams' : (tab.dataset.tab === 'dlna' ? 'tabDlnaSaved' : 'tabPhone');
+        const pane = $(paneId);
         if (pane) pane.classList.add('active');
       });
     });
@@ -2976,13 +3523,24 @@
     }
 
     window.addEventListener('keydown', (e) => {
+      if (state.authRequired && !el.pinLockModal.classList.contains('hidden')) {
+        if (/^\d$/.test(e.key) && state.pinBuffer.length < 6) {
+          state.pinBuffer += e.key;
+          renderPinBoxes();
+          if (state.pinBuffer.length === 6) submitPinPairing(state.pinBuffer);
+        } else if (e.key === 'Backspace') {
+          state.pinBuffer = state.pinBuffer.slice(0, -1);
+          renderPinBoxes();
+        }
+        return;
+      }
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
       if (e.key === 'f' || e.key === 'F') togglePageFullscreen();
       if (e.key === '1') setLayoutMode('split');
       if (e.key === '2') setLayoutMode('mirror-only');
       if (e.key === '3') setLayoutMode('video-only');
       if (e.key === '4') setLayoutMode('wallpaper-only');
-      if (e.key === 'Escape') { closeWallpaperRightPanel(); closeMirrorMoreMenu(); closePlaylistDrawer(true); el.carLinkModal.classList.add('hidden'); }
+      if (e.key === 'Escape') { closeWallpaperRightPanel(); closeMirrorMoreMenu(); closePlaylistDrawer(true); el.carLinkModal.classList.add('hidden'); el.saveDlnaModal.classList.add('hidden'); }
       if (e.key === ' ' && state.playerMode === 'video') { e.preventDefault(); el.mediaVideo.paused ? el.mediaVideo.play() : el.mediaVideo.pause(); }
     });
   }
@@ -3005,6 +3563,8 @@
     setupVideoEvents();
     bindEvents();
     updateTouchControlUi();
+    updateBgVirtualDisplayUi();
+    renderSavedDlnaLists();
     syncConfigPills();
 
     updateClockHud();
@@ -3013,7 +3573,10 @@
     initAmbientLightSensor();
     resizeWallpaperCanvas();
 
-    await loadPhoneWallpapers();
+    requestAnimationFrame(drawWallpaperLoop);
+    updateMirrorWidth();
+
+    await refreshOfflineWallpapers();
     if (state.wallpaperMediaId) {
       const savedWp = getMergedCustomWallpapers().find((w) => w.id === state.wallpaperMediaId);
       if (savedWp) await applyMediaWallpaper(savedWp, { autoCache: false });
@@ -3021,14 +3584,11 @@
     } else {
       enterWallpaperMode(state.wallpaperId);
     }
-    requestAnimationFrame(drawWallpaperLoop);
 
-    updateMirrorWidth();
-    fetchStatus();
-    loadPhoneMedia();
-    loadStreamsFromServer();
-    loadCarLinkApps();
-    startMirrorStream();
+    const authed = await ensureAuthenticated();
+    if (authed) {
+      onAuthenticatedReady();
+    }
     initAutoFullscreen();
   }
 

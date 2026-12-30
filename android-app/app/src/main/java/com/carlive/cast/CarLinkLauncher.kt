@@ -61,6 +61,7 @@ object CarLinkLauncher {
     }
 
     private val SETTINGS_TILE_ACTIONS = listOf(
+        "miui.intent.action.UCAR_CONNECT_SETTINGS",
         "com.android.settings.action.EXTRA_SETTINGS",
         "com.android.settings.action.IA_SETTINGS",
         "miui.intent.action.CARLINK_SETTINGS",
@@ -86,22 +87,22 @@ object CarLinkLauncher {
         CarLinkAppSpec(
             id = "carwith",
             name = "小米 CarWith",
-            subtitle = "澎湃智联 / MIUI 车联",
+            subtitle = "仅支持系统设置/连接页",
             category = "carlink",
             accentHex = "#F97316",
             iconText = "CW",
             candidatePackages = listOf("com.miui.carlink", "com.xiaomi.carlink", "com.xiaomi.ucar"),
             fallbackActivities = listOf(
-                // Prefer phone-side Settings / Connect / Guide entry points over Car-Display-only HomeActivity!
+                // Verified live on Xiaomi HyperOS (com.miui.carlink 4.x):
+                // NOTE: CarWith car desktop requires system signature (START_CARLINKSERVICE) + 7-ch CarLife 4.1 receiver;
+                // third-party apps can ONLY invoke these exported phone-side Settings/Connect/CarLife entry pages!
+                "com.miui.carlink" to "com.carwith.launcher.settings.phone.UCarConnectInfoActivity",
+                "com.miui.carlink" to "com.carwith.launcher.settings.phone.UCarScreenSettingsActivity",
+                "com.miui.carlink" to "com.carwith.launcher.settings.phone.UCarCastAppManagerActivity",
+                "com.miui.carlink" to "com.miui.carlink.castfwk.usb.CarlifeAdbActivity",
                 "com.miui.carlink" to "com.miui.carlink.setting.CarWithSettingActivity",
                 "com.miui.carlink" to "com.miui.carlink.ui.CarWithSettingActivity",
-                "com.miui.carlink" to "com.miui.carlink.ui.CarLinkSettingActivity",
-                "com.miui.carlink" to "com.miui.carlink.CarLinkSettingsActivity",
-                "com.miui.carlink" to "com.miui.carlink.ui.GuideActivity",
-                "com.miui.carlink" to "com.miui.carlink.connect.ConnectActivity",
-                "com.miui.carlink" to "com.xiaomi.carlink.ui.MainActivity",
-                "com.miui.carlink" to "com.miui.carlink.ui.MainActivity",
-                "com.miui.carlink" to "com.miui.carlink.MainActivity"
+                "com.miui.carlink" to "com.miui.carlink.ui.CarLinkSettingActivity"
             )
         ),
         CarLinkAppSpec(
@@ -380,14 +381,15 @@ object CarLinkLauncher {
         }
 
         // 4. Try curated phone-UI fallback activities (preferring Setting/Guide/Connect over Car-Display stubs!)
+        val carWithNote = if (isCarWith) "（注：CarWith车机桌面受系统签名限制无法由第三方直接渲染，如需后台投屏任意应用请用「后台流转」）" else ""
         if (spec != null) {
             for ((pkg, act) in spec.fallbackActivities) {
                 if (!isActivityCallable(pm, pkg, act)) continue
-                val explicit = Intent(Intent.ACTION_MAIN).apply {
+                val explicit = Intent().apply {
                     component = ComponentName(pkg, act)
                 }
-                if (tryStartOnMain(launchCtx, explicit, "已打开 $displayName$bgPopupHint").first) {
-                    return Pair(true, "已打开 $displayName$bgPopupHint")
+                if (tryStartOnMain(launchCtx, explicit, "已打开 $displayName$carWithNote$bgPopupHint").first) {
+                    return Pair(true, "已打开 $displayName$carWithNote$bgPopupHint")
                 }
             }
         }
@@ -555,7 +557,8 @@ object CarLinkLauncher {
             "share", "auth", "oauth", "webview", "webactivity", "about", "privacy",
             "feedback", "protocol", "error", "notification", "overlay", "float",
             "popup", "picker", "select", "voice", "music", "map", "call", "phonecall",
-            "update", "upgrade", "log", "dump", "demo", "mock", "stub", "empty", "ble", "nfc", "qr"
+            "update", "upgrade", "log", "dump", "demo", "mock", "stub", "empty", "ble", "nfc", "qr",
+            "wxentry", "passport", "sns", "receiveractivity"
         )
         for (kw in badKeywords) {
             if (lower.contains(kw)) score -= 95

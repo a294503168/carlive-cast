@@ -1,6 +1,7 @@
 package com.carlive.cast
 
 import android.content.Context
+import com.carlive.cast.vdisplay.BgVirtualDisplayBridge
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -8,12 +9,18 @@ data class RuntimeSnapshot(
     val serverRunning: Boolean,
     val port: Int,
     val mirrorActive: Boolean,
+    val bgCastActive: Boolean,
+    val bgDisplayId: Int,
+    val bgActiveAppName: String,
+    val bgActivePackage: String,
     val touchControlEnabled: Boolean,
     val clientCount: Int,
     val captureWidth: Int,
     val captureHeight: Int,
     val config: CastConfig,
-    val dlna: DlnaStatusSnapshot
+    val dlna: DlnaStatusSnapshot,
+    val pinEnabled: Boolean,
+    val accessPin: String
 )
 
 object CastRuntime {
@@ -23,6 +30,8 @@ object CastRuntime {
     lateinit var mediaRepository: MediaRepository
         private set
     lateinit var captureEngine: ScreenCaptureEngine
+        private set
+    lateinit var bgVirtualDisplay: BgVirtualDisplayBridge
         private set
     lateinit var dlnaReceiver: DlnaCastReceiver
         private set
@@ -50,6 +59,26 @@ object CastRuntime {
                     CastForegroundService.stopCasting(appCtx)
                 } catch (_: Exception) {}
                 notifyListeners()
+            }
+        )
+        bgVirtualDisplay = BgVirtualDisplayBridge(
+            context = appCtx,
+            onFrameReceived = { jpeg, w, h ->
+                captureEngine.publishExternalFrame(jpeg, w, h)
+            },
+            onStateChanged = {
+                if (!bgVirtualDisplay.isRunning) {
+                    captureEngine.clearExternalFrames()
+                }
+                if (::server.isInitialized && server.isRunning) {
+                    server.broadcastMeta()
+                }
+                notifyListeners()
+            },
+            onToastEvent = { msg ->
+                if (::server.isInitialized && server.isRunning) {
+                    server.broadcastJson(JSONObject().put("type", "launch_result").put("ok", true).put("message", msg))
+                }
             }
         )
         dlnaReceiver = DlnaCastReceiver(
@@ -92,6 +121,7 @@ object CastRuntime {
             settings = settings,
             mediaRepository = mediaRepository,
             captureEngine = captureEngine,
+            bgVirtualDisplay = bgVirtualDisplay,
             dlnaReceiver = dlnaReceiver,
             onClientCountChanged = { notifyListeners() },
             onConfigChangedFromWeb = { notifyListeners() }
@@ -101,13 +131,63 @@ object CastRuntime {
 
     fun isAnyCastActive(): Boolean {
         if (!initialized) return false
-        return captureEngine.isRunning
+        return captureEngine.isRunning || bgVirtualDisplay.isRunning
     }
 
     fun stopAnyCasting() {
         if (!initialized) return
         captureEngine.stop()
+        bgVirtualDisplay.stop()
+        captureEngine.clearExternalFrames()
         notifyListeners()
+    }
+
+    fun startBgVirtualDisplay(
+        context: Context,
+        packageName: String? = null,
+        appName: String? = null,
+        connectPort: Int = settings.adbConnectPort
+    ): Pair<Boolean, String> {
+        init(context)
+        ensureServerStarted(context)
+        // Stop foreground screen capture cleanly so frames never clash
+        if (captureEngine.isRunning) {
+            captureEngine.stop()
+        }
+        val res = bgVirtualDisplay.start(
+            connectPort = connectPort,
+            config = settings.config,
+            initialPackage = packageName,
+            initialAppName = appName
+        )
+        if (res.first) {
+            CastForegroundService.ensureKeepAlive(context)
+        }
+        notifyListeners()
+        return res
+    }
+
+    fun stopBgVirtualDisplay() {
+        if (!initialized) return
+        bgVirtualDisplay.stop()
+        captureEngine.clearExternalFrames()
+        notifyListeners()
+    }
+
+    fun setPinSecurityEnabled(enabled: Boolean) {
+        if (!initialized) return
+        settings.pinEnabled = enabled
+        server.revokeAllSessions()
+        notifyListeners()
+    }
+
+    fun regeneratePin(): String {
+        val next = settings.regenerateAccessPin()
+        if (::server.isInitialized) {
+            server.revokeAllSessions()
+        }
+        notifyListeners()
+        return next
     }
 
     fun ensureServerStarted(context: Context): Boolean {
@@ -149,6 +229,7 @@ object CastRuntime {
     fun updateConfig(config: CastConfig) {
         settings.config = config
         captureEngine.updateConfig(config)
+        bgVirtualDisplay.updateConfig(config)
         if (server.isRunning) {
             server.broadcastMeta()
         }
@@ -210,16 +291,23 @@ object CastRuntime {
     }
 
     fun currentSnapshot(): RuntimeSnapshot {
+        val bgRunning = bgVirtualDisplay.isRunning
         return RuntimeSnapshot(
             serverRunning = server.isRunning,
             port = server.boundPort,
-            mirrorActive = captureEngine.isRunning,
-            touchControlEnabled = CarTouchAccessibilityService.isEnabled,
+            mirrorActive = captureEngine.isRunning || bgRunning,
+            bgCastActive = bgRunning,
+            bgDisplayId = bgVirtualDisplay.virtualDisplayId,
+            bgActiveAppName = bgVirtualDisplay.activeAppName,
+            bgActivePackage = bgVirtualDisplay.activePackage,
+            touchControlEnabled = CarTouchAccessibilityService.isEnabled || bgRunning,
             clientCount = server.connectedClientCount,
-            captureWidth = captureEngine.captureWidth,
-            captureHeight = captureEngine.captureHeight,
+            captureWidth = if (bgRunning) bgVirtualDisplay.width else captureEngine.captureWidth,
+            captureHeight = if (bgRunning) bgVirtualDisplay.height else captureEngine.captureHeight,
             config = settings.config,
-            dlna = dlnaReceiver.getStatusSnapshot()
+            dlna = dlnaReceiver.getStatusSnapshot(),
+            pinEnabled = settings.pinEnabled,
+            accessPin = settings.accessPin
         )
     }
 

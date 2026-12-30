@@ -266,7 +266,10 @@
             </div>
 
             <div class="player-top-actions">
-              <button id="btnToggleDrawer" class="glass-action-btn" title="展开/收起视频片单">
+              <button id="btnSaveDlnaStream" class="glass-action-btn accent-save hidden" title="保存并命名当前推流，方便在右侧随时切换">
+                <span>★ 保存推流</span>
+              </button>
+              <button id="btnToggleDrawer" class="glass-action-btn" title="展开/收起视频片单与收藏推流">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
                   <line x1="4" y1="6" x2="20" y2="6"></line>
                   <line x1="4" y1="12" x2="15" y2="12"></line>
@@ -310,7 +313,8 @@
                   支持手机视频、M3U8/MP4 直播链接，以及 B站/腾讯/爱奇艺/优酷 TV 图标直推（手机断联仍独立续播）。
                 </p>
                 <div class="video-empty-actions">
-                  <button id="btnEmptyOpenPhone" class="primary-pill-btn">打开手机视频</button>
+                  <button id="btnEmptyOpenSavedDlna" class="primary-pill-btn">★ 收藏推流</button>
+                  <button id="btnEmptyOpenPhone" class="ghost-pill-btn">手机视频</button>
                   <button id="btnEmptyOpenStreams" class="ghost-pill-btn">直播 / 链接</button>
                   <label class="ghost-pill-btn file-pick-btn">
                     车机本地选片
@@ -375,18 +379,34 @@
             </div>
           </div>
 
-          <!-- VIDEO-ONLY Slide-Over Playlist Drawer (Zero Wallpaper Mixing!) -->
-          <aside id="playlistDrawer" class="playlist-drawer glass-card" aria-label="视频片单库">
+          <!-- RIGHT-SIDE FLOATING DLNA SAVED STREAMS QUICK-SWITCHER (Video Mode Only) -->
+          <div id="dlnaRightSwitcher" class="dlna-right-switcher hidden" aria-label="右侧收藏推流快速切换">
+            <button id="btnToggleDlnaQuick" class="dlna-quick-handle glass-pill" title="展开/收起右侧收藏推流列表">
+              <span class="dlna-quick-star">★</span>
+              <span id="dlnaQuickCount">推流</span>
+            </button>
+            <div id="dlnaQuickPanel" class="dlna-quick-panel glass-card">
+              <div class="dlna-quick-head">
+                <span>★ 收藏推流切换</span>
+                <button id="btnQuickSaveDlna" class="mini-pill-btn accent-mini">+ 保存当前</button>
+              </div>
+              <div id="dlnaQuickList" class="dlna-quick-list"></div>
+            </div>
+          </div>
+
+          <!-- VIDEO-ONLY Slide-Over Playlist Drawer (Phone Video + Saved DLNA Streams + Live URLs) -->
+          <aside id="playlistDrawer" class="playlist-drawer glass-card" aria-label="视频片单与推流收藏库">
             <div class="drawer-header">
               <div class="drawer-title-wrap">
-                <h3>视频片单</h3>
-                <span class="drawer-sub">手机视频 · M3U8直播 · 车机本地</span>
+                <h3>片单与推流收藏</h3>
+                <span class="drawer-sub">手机视频 · DLNA收藏推流 · M3U8直播</span>
               </div>
               <button id="btnCloseDrawer" class="round-glass-btn small" title="收起">✕</button>
             </div>
 
-            <div class="drawer-tabs two-tabs" role="tablist">
+            <div class="drawer-tabs three-tabs" role="tablist">
               <button class="drawer-tab active" data-tab="phone" role="tab">手机视频</button>
+              <button class="drawer-tab" data-tab="dlna" role="tab">★ 收藏推流</button>
               <button class="drawer-tab" data-tab="streams" role="tab">直播 / 链接</button>
             </div>
 
@@ -400,6 +420,15 @@
               </div>
               <div id="phoneMediaList" class="media-list">
                 <div class="empty-hint">正在从手机读取视频列表…</div>
+              </div>
+            </div>
+
+            <div id="tabDlnaSaved" class="drawer-pane">
+              <div class="pane-toolbar">
+                <button id="btnSaveCurrentInDrawer" class="mini-pill-btn accent-mini">★ 保存当前正在播放的推流</button>
+              </div>
+              <div id="dlnaSavedList" class="media-list">
+                <div class="empty-hint">暂无收藏推流。在 DLNA 视频直推播放时点顶部「★ 保存推流」命名收藏，即可在此或右侧悬浮栏一键切换（断联也能独立播）。</div>
               </div>
             </div>
 
@@ -532,6 +561,19 @@
         <div class="carlink-header-btns">
           <button id="btnRefreshCarLink" class="mini-pill-btn" title="重新扫描手机应用">↻ 刷新应用</button>
           <button id="btnCloseCarLink" class="round-glass-btn small" title="关闭">✕</button>
+        </div>
+      </div>
+
+      <!-- Background VirtualDisplay Mode Switcher (EasyControl-inspired Anti-Freeze Streaming) -->
+      <div class="vdisplay-mode-bar">
+        <div class="vdisplay-mode-left">
+          <span class="vdisplay-title">应用启动方式</span>
+          <span id="bgVdStatusChip" class="vdisplay-chip">后台虚拟屏未开启</span>
+        </div>
+        <div class="vdisplay-mode-btns">
+          <button id="btnCarLinkModeBg" class="music-key-btn primary" title="在独立后台虚拟屏启动，手机锁屏/切微信不冻结且触控独立">⚡ 后台流转(防冻结)</button>
+          <button id="btnCarLinkModeFg" class="music-key-btn" title="在手机主屏直接启动">手机前台打开</button>
+          <button id="btnStopBgVd" class="music-key-btn danger hidden" title="销毁后台虚拟屏">停止后台屏</button>
         </div>
       </div>
 
@@ -696,8 +738,8 @@
         </div>
 
         <div class="oss-footer-bar">
-          <span><strong>极屏投屏 Live v2.4.0</strong> · MIT License 开源免费 · 车载大按键 · 左下悬浮球 · 自动全屏</span>
-          <span>第三方致谢：hls.js / ZXing / AndroidX / Kotlin (Apache-2.0)</span>
+          <span><strong>极屏投屏 Live v2.5.0</strong> · MIT License 开源免费 · 后台虚拟屏 · DLNA收藏切换 · 安全连接码</span>
+          <span>致谢：libadb-android / Conscrypt / hls.js / ZXing (Apache-2.0) · 致敬 Easycontrol_For_Car</span>
         </div>
       </div>
     </div>
@@ -752,6 +794,74 @@
         <div id="knownPhonesList" class="address-grid">
           <div class="empty-hint">暂无其他历史手机记录</div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== SAVE & NAME DLNA STREAM MODAL ==================== -->
+  <div id="saveDlnaModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="saveDlnaTitle">
+    <div class="modal-dialog glass-card small-modal">
+      <div class="modal-header">
+        <div>
+          <h3 id="saveDlnaTitle">保存并命名当前 DLNA 推流</h3>
+          <p class="modal-sub">保存后可在右侧快速切换，手机断联也能直接独立播放</p>
+        </div>
+        <button id="btnCloseSaveDlna" class="round-glass-btn small">✕</button>
+      </div>
+      <form id="saveDlnaForm" class="modal-body">
+        <label class="select-field">
+          <span>自定义推流名称</span>
+          <input id="inputSaveDlnaName" type="text" class="cockpit-input" placeholder="如：B站电影 / 央视直播 / 晚间综艺" maxlength="60" required autocomplete="off" />
+        </label>
+        <div class="save-tag-row">
+          <button type="button" class="mini-pill-btn save-tag-btn" data-tag="B站">B站</button>
+          <button type="button" class="mini-pill-btn save-tag-btn" data-tag="电影">电影</button>
+          <button type="button" class="mini-pill-btn save-tag-btn" data-tag="剧集">剧集</button>
+          <button type="button" class="mini-pill-btn save-tag-btn" data-tag="直播">直播</button>
+          <button type="button" class="mini-pill-btn save-tag-btn" data-tag="音乐MV">音乐MV</button>
+        </div>
+        <div class="save-url-box">
+          <span class="save-url-label">推流直连地址</span>
+          <div id="saveDlnaUrlPreview" class="save-url-preview"></div>
+        </div>
+        <div class="form-btn-row right-align">
+          <button type="button" id="btnCancelSaveDlna" class="ghost-pill-btn">取消</button>
+          <button type="submit" id="btnConfirmSaveDlna" class="primary-pill-btn">★ 保存到右侧列表</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== SECURITY PIN PAIRING LOCK MODAL (Automotive Numpad) ==================== -->
+  <div id="pinLockModal" class="modal-backdrop pin-lock-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pinLockTitle">
+    <div class="modal-dialog glass-card pin-lock-dialog">
+      <div class="pin-lock-head">
+        <div class="pin-lock-icon">🔒</div>
+        <h3 id="pinLockTitle">局域网安全连接验证</h3>
+        <p class="modal-sub" id="pinLockSub">请输入手机 App 上显示的 6 位安全连接码（扫码可免输）</p>
+      </div>
+      <div id="pinDotsRow" class="pin-dots-row" aria-label="6位连接码输入状态">
+        <span class="pin-box"></span>
+        <span class="pin-box"></span>
+        <span class="pin-box"></span>
+        <span class="pin-box"></span>
+        <span class="pin-box"></span>
+        <span class="pin-box"></span>
+      </div>
+      <div id="pinErrorText" class="pin-error-text hidden" role="alert"></div>
+      <div class="pin-numpad" id="pinNumpad">
+        <button type="button" class="pin-key" data-digit="1">1</button>
+        <button type="button" class="pin-key" data-digit="2">2</button>
+        <button type="button" class="pin-key" data-digit="3">3</button>
+        <button type="button" class="pin-key" data-digit="4">4</button>
+        <button type="button" class="pin-key" data-digit="5">5</button>
+        <button type="button" class="pin-key" data-digit="6">6</button>
+        <button type="button" class="pin-key" data-digit="7">7</button>
+        <button type="button" class="pin-key" data-digit="8">8</button>
+        <button type="button" class="pin-key" data-digit="9">9</button>
+        <button type="button" class="pin-key action" id="btnPinClear">清空</button>
+        <button type="button" class="pin-key" data-digit="0">0</button>
+        <button type="button" class="pin-key action" id="btnPinBackspace">⌫</button>
       </div>
     </div>
   </div>

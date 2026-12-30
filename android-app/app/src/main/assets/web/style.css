@@ -1628,11 +1628,12 @@ body.stage-video .video-hud-bottom {
   margin-left: 5px;
 }
 
-/* ==================== Minimizable Disconnect Pill (Positioned Safely Right of Orb) ==================== */
+/* ==================== Minimizable Disconnect Pill (Top-Center Safe Zone: Never Overlaps Orb or Video Bar) ==================== */
 .mini-disconnect-pill {
   position: fixed;
-  left: 6.4rem;
-  bottom: 1.35rem;
+  top: 1.15rem;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 46;
   display: inline-flex;
   align-items: center;
@@ -1642,6 +1643,7 @@ body.stage-video .video-hud-bottom {
   font-size: 0.95rem;
   font-weight: 700;
   color: var(--text);
+  max-width: calc(100vw - 24px);
 }
 
 .mini-pill-action {
@@ -1793,7 +1795,7 @@ body.stage-video .video-hud-bottom {
 
 .carlink-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(8.8rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(10.4rem, 1fr));
   gap: 12px;
   align-content: start;
 }
@@ -1901,3 +1903,297 @@ body.layout-split .toast {
 @media (max-width: 680px) {
   .settings-select-grid { grid-template-columns: 1fr; }
 }
+
+/* ==================== v2.5.0: DLNA Save & Right-Side Quick Switcher ==================== */
+.glass-action-btn.accent-save {
+  background: rgba(251, 191, 36, 0.22);
+  border-color: rgba(251, 191, 36, 0.62);
+  color: #fde68a;
+  font-weight: 800;
+}
+
+[data-theme="light"] .glass-action-btn.accent-save {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(217, 119, 6, 0.52);
+  color: #b45309;
+}
+
+.drawer-tabs.three-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.dlna-right-switcher {
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  transform: translateY(-50%);
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dlna-quick-handle {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 58px;
+  min-height: 76px;
+  padding: 10px 8px;
+  border-radius: 22px;
+  color: #fde68a;
+  border: 1.5px solid rgba(251, 191, 36, 0.48);
+  font-size: 0.85rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+[data-theme="light"] .dlna-quick-handle {
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.42);
+}
+
+.dlna-quick-handle:hover { transform: scale(1.04); }
+.dlna-quick-star { font-size: 1.35rem; line-height: 1; }
+
+.dlna-quick-panel {
+  display: none;
+  width: min(320px, 72vw);
+  max-height: min(64vh, 460px);
+  flex-direction: column;
+  padding: 14px;
+  gap: 10px;
+  border-radius: 22px;
+}
+
+.dlna-right-switcher.expanded .dlna-quick-panel {
+  display: flex;
+}
+
+.dlna-quick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.dlna-quick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.dlna-quick-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  min-height: 54px;
+  border-radius: 14px;
+  border: 1.5px solid var(--border);
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.15s ease;
+}
+
+.dlna-quick-item:hover { border-color: var(--border-strong); background: rgba(148, 163, 184, 0.18); }
+.dlna-quick-item.playing {
+  border-color: var(--accent);
+  background: rgba(45, 212, 191, 0.18);
+}
+
+.dlna-quick-item-info { flex: 1; min-width: 0; }
+.dlna-quick-item-title {
+  font-size: 0.96rem;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dlna-quick-item-meta {
+  font-size: 0.78rem;
+  color: var(--text-sub);
+  margin-top: 2px;
+}
+
+.media-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.save-tag-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.save-tag-btn.active {
+  background: var(--accent);
+  color: #051318;
+  border-color: transparent;
+}
+
+.save-url-box {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid var(--border);
+}
+
+.save-url-label {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--text-sub);
+  margin-bottom: 4px;
+}
+
+.save-url-preview {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  color: var(--accent);
+  word-break: break-all;
+  max-height: 54px;
+  overflow-y: auto;
+}
+
+/* ==================== v2.5.0: Background VirtualDisplay Bar in CarLink Modal ==================== */
+.vdisplay-mode-bar {
+  padding: 0.9rem 1.1rem;
+  border-radius: 18px;
+  background: rgba(139, 92, 246, 0.14);
+  border: 1.5px solid rgba(167, 139, 250, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vdisplay-mode-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vdisplay-title {
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: #c4b5fd;
+}
+
+[data-theme="light"] .vdisplay-title { color: #6d28d9; }
+
+.vdisplay-chip {
+  font-size: 0.82rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--text-sub);
+}
+
+.vdisplay-chip.active {
+  background: rgba(74, 222, 128, 0.22);
+  color: var(--success);
+}
+
+.vdisplay-mode-btns {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.music-key-btn.danger {
+  background: rgba(248, 113, 113, 0.22);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fca5a5;
+}
+
+/* ==================== v2.5.0: Automotive Security PIN Pairing Overlay ==================== */
+.pin-lock-backdrop {
+  z-index: 120;
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  background: rgba(4, 8, 16, 0.86);
+}
+
+.pin-lock-dialog {
+  width: min(440px, 92vw);
+  padding: 24px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.pin-lock-head { text-align: center; }
+.pin-lock-icon { font-size: 2.2rem; margin-bottom: 6px; }
+.pin-lock-head h3 { font-size: 1.35rem; font-weight: 900; margin-bottom: 6px; }
+
+.pin-dots-row {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+}
+
+.pin-box {
+  width: 48px;
+  height: 56px;
+  border-radius: 14px;
+  border: 2px solid var(--border-strong);
+  background: rgba(148, 163, 184, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.55rem;
+  font-weight: 900;
+  color: var(--accent);
+}
+
+.pin-box.filled {
+  border-color: var(--accent);
+  background: rgba(45, 212, 191, 0.18);
+}
+
+.pin-error-text {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: #f87171;
+  text-align: center;
+}
+
+.pin-numpad {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.pin-key {
+  min-height: 60px;
+  border-radius: 16px;
+  border: 1.5px solid var(--border);
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text);
+  font-size: 1.45rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.15s ease;
+}
+
+.pin-key:active { transform: scale(0.95); background: rgba(45, 212, 191, 0.28); }
+.pin-key.action { font-size: 1.05rem; color: var(--text-sub); }
