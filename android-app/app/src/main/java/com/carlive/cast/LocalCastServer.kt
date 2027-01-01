@@ -470,6 +470,23 @@ class LocalCastServer(
                     }
                 }
 
+                path == "/api/vdisplay/screen_off" && method == "POST" -> {
+                    val body = readBody(input, headers)
+                    val obj = if (body.isNotBlank()) JSONObject(body) else JSONObject()
+                    val screenOff = obj.optBoolean("screenOff", !bgVirtualDisplay.isPhysicalScreenOff)
+                    val (ok, msg) = CastRuntime.setPhysicalScreenOff(screenOff)
+                    sendJson(
+                        output,
+                        200,
+                        JSONObject()
+                            .put("ok", ok)
+                            .put("screenOff", bgVirtualDisplay.isPhysicalScreenOff)
+                            .put("message", msg)
+                            .put("bgVirtualDisplay", bgVirtualDisplay.toStatusJson())
+                            .toString()
+                    )
+                }
+
                 path == "/api/dlna/saved" && method == "GET" -> {
                     sendJson(output, 200, settings.getSavedDlnaStreamsJson())
                 }
@@ -579,7 +596,8 @@ class LocalCastServer(
                     val updated = CastConfig(
                         maxSide = obj.optInt("maxSide", cur.maxSide),
                         fps = obj.optInt("fps", cur.fps),
-                        quality = obj.optInt("quality", cur.quality)
+                        quality = obj.optInt("quality", cur.quality),
+                        customDpi = obj.optInt("customDpi", cur.customDpi)
                     )
                     settings.config = updated
                     captureEngine.updateConfig(updated)

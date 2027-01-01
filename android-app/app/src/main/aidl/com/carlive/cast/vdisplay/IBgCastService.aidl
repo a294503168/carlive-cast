@@ -17,4 +17,5 @@ interface IBgCastService {
     void stopSlotDisplay(int slotId) = 9;
     void stopAllDisplays() = 10;
     String getLastError() = 11;
+    boolean setPhysicalScreenPower(boolean screenOn) = 12;
 }

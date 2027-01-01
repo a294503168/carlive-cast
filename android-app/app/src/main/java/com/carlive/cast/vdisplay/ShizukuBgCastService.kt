@@ -66,6 +66,12 @@ class ShizukuBgCastService : IBgCastService.Stub {
     @Volatile
     private var lastErrorMsg: String = ""
 
+    @Volatile
+    private var physicalScreenForcedOff: Boolean = false
+
+    private var displayControlCls: Class<*>? = null
+    private var displayControlLoaded: Boolean = false
+
     private var inputManagerObj: Any? = null
     private var injectInputMethod: Method? = null
     private var setDisplayIdMethod: Method? = null
@@ -404,9 +410,122 @@ class ShizukuBgCastService : IBgCastService.Stub {
         val all = slots.values.toList()
         slots.clear()
         all.forEach { releaseSlotResources(it) }
+        if (physicalScreenForcedOff) {
+            try { setPhysicalScreenPower(true) } catch (_: Throwable) {}
+        }
         synchronized(writeLock) {
             closePipeLocked()
         }
+    }
+
+    override fun setPhysicalScreenPower(screenOn: Boolean): Boolean {
+        val mode = if (screenOn) 2 else 0 // SurfaceControl.POWER_MODE_NORMAL (2) / POWER_MODE_OFF (0)
+        return try {
+            val scCls = Class.forName("android.view.SurfaceControl")
+            val setPower = scCls.getMethod("setDisplayPowerMode", android.os.IBinder::class.java, Int::class.javaPrimitiveType)
+            val tokens = resolvePhysicalDisplayTokens(scCls)
+            if (tokens.isEmpty()) {
+                lastErrorMsg = "未获取到物理屏幕 Token，无法切换息屏状态"
+                return false
+            }
+            for (token in tokens) {
+                setPower.invoke(null, token, mode)
+            }
+            physicalScreenForcedOff = !screenOn
+            true
+        } catch (t: Throwable) {
+            val root = unwrapThrowable(t)
+            lastErrorMsg = "息屏控制失败: ${root.javaClass.simpleName}: ${root.message}"
+            false
+        }
+    }
+
+    private fun resolvePhysicalDisplayTokens(scCls: Class<*>): List<android.os.IBinder> {
+        val tokens = mutableListOf<android.os.IBinder>()
+
+        // Path A: Android 14+ (API 34+) com.android.server.display.DisplayControl inside /system/framework/services.jar
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                val dc = loadDisplayControlClass()
+                if (dc != null) {
+                    val ids = dc.getDeclaredMethod("getPhysicalDisplayIds").invoke(null) as? LongArray
+                    val getToken = dc.getDeclaredMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
+                    if (ids != null && ids.isNotEmpty()) {
+                        for (id in ids) {
+                            (getToken.invoke(null, id) as? android.os.IBinder)?.let { tokens.add(it) }
+                        }
+                        if (tokens.isNotEmpty()) return tokens
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
+        // Path B: Android 10–13 SurfaceControl.getPhysicalDisplayIds / getPhysicalDisplayToken
+        try {
+            val ids = scCls.getMethod("getPhysicalDisplayIds").invoke(null) as? LongArray
+            val getToken = scCls.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
+            if (ids != null && ids.isNotEmpty()) {
+                for (id in ids) {
+                    (getToken.invoke(null, id) as? android.os.IBinder)?.let { tokens.add(it) }
+                }
+                if (tokens.isNotEmpty()) return tokens
+            }
+        } catch (_: Throwable) {}
+
+        // Path C: Legacy SurfaceControl.getInternalDisplayToken / getBuiltInDisplay(0)
+        try {
+            (scCls.getMethod("getInternalDisplayToken").invoke(null) as? android.os.IBinder)?.let {
+                tokens.add(it)
+                return tokens
+            }
+        } catch (_: Throwable) {}
+        try {
+            (scCls.getMethod("getBuiltInDisplay", Int::class.javaPrimitiveType).invoke(null, 0) as? android.os.IBinder)?.let {
+                tokens.add(it)
+            }
+        } catch (_: Throwable) {}
+        return tokens
+    }
+
+    private fun loadDisplayControlClass(): Class<*>? {
+        if (displayControlLoaded) return displayControlCls
+        displayControlLoaded = true
+        displayControlCls = try {
+            val factoryCls = Class.forName("com.android.internal.os.ClassLoaderFactory")
+            val createCl = factoryCls.getDeclaredMethod(
+                "createClassLoader",
+                String::class.java,
+                String::class.java,
+                String::class.java,
+                ClassLoader::class.java,
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                String::class.java
+            )
+            val cl = createCl.invoke(
+                null,
+                "/system/framework/services.jar",
+                null,
+                null,
+                ClassLoader.getSystemClassLoader(),
+                0,
+                true,
+                null
+            ) as ClassLoader
+            val dc = cl.loadClass("com.android.server.display.DisplayControl")
+            val loadLib0 = Runtime::class.java.getDeclaredMethod("loadLibrary0", Class::class.java, String::class.java).apply {
+                isAccessible = true
+            }
+            loadLib0.invoke(Runtime.getRuntime(), dc, "android_servers")
+            dc
+        } catch (_: Throwable) {
+            try {
+                Class.forName("com.android.server.display.DisplayControl")
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        return displayControlCls
     }
 
     private fun releaseSlotResources(slot: VdSlot) {

@@ -21,7 +21,9 @@ data class RuntimeSnapshot(
     val config: CastConfig,
     val dlna: DlnaStatusSnapshot,
     val pinEnabled: Boolean,
-    val accessPin: String
+    val accessPin: String,
+    val physicalScreenOff: Boolean,
+    val autoScreenOff: Boolean
 )
 
 object CastRuntime {
@@ -172,9 +174,28 @@ object CastRuntime {
         )
         if (res.first) {
             CastForegroundService.ensureKeepAlive(context)
+            if (settings.autoScreenOffOnBgCast && !bgVirtualDisplay.isPhysicalScreenOff) {
+                bgVirtualDisplay.setPhysicalScreenOff(true)
+            }
         }
         notifyListeners()
         return res
+    }
+
+    fun setPhysicalScreenOff(screenOff: Boolean): Pair<Boolean, String> {
+        if (!initialized) return Pair(false, "服务尚未初始化")
+        val res = bgVirtualDisplay.setPhysicalScreenOff(screenOff)
+        if (::server.isInitialized && server.isRunning) {
+            server.broadcastMeta()
+        }
+        notifyListeners()
+        return res
+    }
+
+    fun setAutoScreenOff(enabled: Boolean) {
+        if (!initialized) return
+        settings.autoScreenOffOnBgCast = enabled
+        notifyListeners()
     }
 
     fun stopBgVirtualDisplaySlot(slotId: Int) {
@@ -335,7 +356,9 @@ object CastRuntime {
             config = settings.config,
             dlna = dlnaReceiver.getStatusSnapshot(),
             pinEnabled = settings.pinEnabled,
-            accessPin = settings.accessPin
+            accessPin = settings.accessPin,
+            physicalScreenOff = bgVirtualDisplay.isPhysicalScreenOff,
+            autoScreenOff = settings.autoScreenOffOnBgCast
         )
     }
 

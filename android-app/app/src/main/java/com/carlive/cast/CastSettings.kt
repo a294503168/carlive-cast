@@ -9,12 +9,14 @@ import java.security.SecureRandom
 data class CastConfig(
     val maxSide: Int = 0, // 0 = auto match car browser viewport size; otherwise short-side target (480/540/720/1080)
     val fps: Int = 30,
-    val quality: Int = 85
+    val quality: Int = 85,
+    val customDpi: Int = 0 // 0 = auto adaptive DPI/PPI; otherwise 120..480 custom PPI
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("maxSide", maxSide)
         put("fps", fps)
         put("quality", quality)
+        put("customDpi", customDpi)
     }
 }
 
@@ -117,19 +119,30 @@ class CastSettings(context: Context) {
             val savedQual = prefs.getInt(KEY_QUALITY, 85)
             val rawMax = prefs.getInt(KEY_MAX_SIDE, 0)
             val normalizedMax = if (rawMax <= 0) 0 else rawMax.coerceIn(360, 1440)
+            val rawDpi = prefs.getInt(KEY_CUSTOM_DPI, 0)
+            val normalizedDpi = if (rawDpi <= 0) 0 else rawDpi.coerceIn(120, 480)
             return CastConfig(
                 maxSide = normalizedMax,
                 fps = prefs.getInt(KEY_FPS, 30).coerceIn(10, 60),
-                quality = savedQual.coerceIn(45, 96)
+                quality = savedQual.coerceIn(45, 96),
+                customDpi = normalizedDpi
             )
         }
         set(value) {
             val storedMax = if (value.maxSide <= 0) 0 else value.maxSide.coerceIn(360, 1440)
+            val storedDpi = if (value.customDpi <= 0) 0 else value.customDpi.coerceIn(120, 480)
             prefs.edit()
                 .putInt(KEY_MAX_SIDE, storedMax)
                 .putInt(KEY_FPS, value.fps.coerceIn(10, 60))
                 .putInt(KEY_QUALITY, value.quality.coerceIn(45, 96))
+                .putInt(KEY_CUSTOM_DPI, storedDpi)
                 .apply()
+        }
+
+    var autoScreenOffOnBgCast: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SCREEN_OFF, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_SCREEN_OFF, value).apply()
         }
 
     fun getPlaylistJson(): String {
@@ -276,6 +289,8 @@ class CastSettings(context: Context) {
         private const val KEY_MAX_SIDE = "cast_max_side"
         private const val KEY_FPS = "cast_fps"
         private const val KEY_QUALITY = "cast_quality"
+        private const val KEY_CUSTOM_DPI = "cast_custom_dpi"
+        private const val KEY_AUTO_SCREEN_OFF = "bg_auto_screen_off"
         private const val KEY_PLAYLIST = "custom_playlist_json"
         private const val KEY_MANUAL_VIDEOS = "manual_video_uris_json"
         private const val KEY_WALLPAPER_URIS = "wallpaper_media_uris_json"

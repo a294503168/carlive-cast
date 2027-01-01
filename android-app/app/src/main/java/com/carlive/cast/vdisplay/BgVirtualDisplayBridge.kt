@@ -96,6 +96,10 @@ class BgVirtualDisplayBridge(
     var lastError: String = ""
         private set
 
+    @Volatile
+    var isPhysicalScreenOff: Boolean = false
+        private set
+
     val isRunning: Boolean
         get() = slotInfos.isNotEmpty()
 
@@ -320,11 +324,11 @@ class BgVirtualDisplayBridge(
                 return Pair(false, errMsg)
             }
 
-            val defaultW = if (cleanSlot == 0) 1080 else 960
-            val defaultH = if (cleanSlot == 0) 1920 else 720
+            val defaultW = if (cleanSlot == 0) 1080 else 720
+            val defaultH = if (cleanSlot == 0) 1920 else 1280
             val reqW = if (preferredWidth >= 320) preferredWidth else defaultW
             val reqH = if (preferredHeight >= 320) preferredHeight else defaultH
-            val (targetW, targetH, targetDpi) = computeTargetMetrics(reqW, reqH, config.maxSide, cleanSlot > 0 && max(reqW, reqH) < 1500)
+            val (targetW, targetH, targetDpi) = computeTargetMetrics(reqW, reqH, config, cleanSlot > 0 && max(reqW, reqH) < 1500)
 
             return try {
                 val createdId = svc.startSlotDisplay(cleanSlot, targetW, targetH, targetDpi, config.fps, config.quality)
@@ -424,11 +428,45 @@ class BgVirtualDisplayBridge(
     }
 
     fun updateConfig(config: CastConfig) {
+        val prevDpi = lastConfig.customDpi
         lastConfig = config
         if (slotInfos.isEmpty()) return
         try {
             remoteService?.updateSlotConfig(-1, config.fps, config.quality)
         } catch (_: Throwable) {}
+        if (prevDpi != config.customDpi) {
+            // Live-apply custom PPI/DPI to all running slots immediately!
+            slotInfos.values.toList().forEach { info ->
+                val newDpi = if (config.customDpi in 120..480) config.customDpi else computeCrispDpi(info.width, info.height)
+                if (newDpi != info.dpi) {
+                    slotInfos[info.slotId] = info.copy(dpi = newDpi)
+                    try { remoteService?.resizeSlotDisplay(info.slotId, info.width, info.height, newDpi) } catch (_: Throwable) {}
+                }
+            }
+            onStateChanged()
+        }
+    }
+
+    fun setPhysicalScreenOff(screenOff: Boolean): Pair<Boolean, String> {
+        synchronized(bindLock) {
+            val (svc, err) = ensureServiceBoundLocked()
+            if (svc == null) {
+                return Pair(false, err.ifBlank { "需要 Shizuku 权限才能控制手机息屏流转" })
+            }
+            return try {
+                val ok = svc.setPhysicalScreenPower(!screenOff)
+                if (ok) {
+                    isPhysicalScreenOff = screenOff
+                    onStateChanged()
+                    Pair(true, if (screenOff) "手机已息屏，后台虚拟屏继续全速流转（按电源键或点亮屏恢复）" else "已点亮手机物理屏幕")
+                } else {
+                    val detail = try { svc.lastError } catch (_: Throwable) { "" }
+                    Pair(false, detail.ifBlank { "当前系统不支持息屏指令" })
+                }
+            } catch (t: Throwable) {
+                Pair(false, "息屏切换失败: ${t.message ?: t.javaClass.simpleName}")
+            }
+        }
     }
 
     fun updateViewportHint(vpW: Int, vpH: Int, isFullscreen: Boolean = false) {
@@ -439,9 +477,9 @@ class BgVirtualDisplayBridge(
         val existing = slotInfos[slotId] ?: return
         if (vpW < 180 || vpH < 180) return
         val isCompactSecondary = (slotId > 0 && !isFullscreen)
-        val (targetW, targetH, targetDpi) = computeTargetMetrics(vpW, vpH, lastConfig.maxSide, isCompactSecondary)
+        val (targetW, targetH, targetDpi) = computeTargetMetrics(vpW, vpH, lastConfig, isCompactSecondary)
 
-        if (abs(targetW - existing.width) < 32 && abs(targetH - existing.height) < 32 && abs(targetDpi - existing.dpi) < 12) {
+        if (abs(targetW - existing.width) < 32 && abs(targetH - existing.height) < 32 && abs(targetDpi - existing.dpi) < 8) {
             return
         }
         slotInfos[slotId] = existing.copy(width = targetW, height = targetH, dpi = targetDpi)
@@ -452,16 +490,17 @@ class BgVirtualDisplayBridge(
     }
 
     /**
-     * Computes sharp VirtualDisplay resolution and balanced automotive DPI.
+     * Computes sharp VirtualDisplay resolution and balanced automotive DPI (or user custom PPI/DPI).
      * - Auto mode (maxSide == 0): allows up to 2240px long side (full HD / 2K crispness in fullscreen!).
      * - Fixed mode (e.g., 1080p/720p): treats maxSide as short-side target (e.g., 1080p -> 1920x1080).
      */
     private fun computeTargetMetrics(
         reqW: Int,
         reqH: Int,
-        maxSideConfig: Int,
+        config: CastConfig,
         isCompactSecondary: Boolean
     ): Triple<Int, Int, Int> {
+        val maxSideConfig = config.maxSide
         val rawW = reqW.coerceAtLeast(320).toFloat()
         val rawH = reqH.coerceAtLeast(320).toFloat()
         val shortRaw = min(rawW, rawH)
@@ -481,7 +520,7 @@ class BgVirtualDisplayBridge(
         val scale = minOf(1f, maxLongCap / longRaw, maxShortCap / shortRaw)
         val targetW = ((rawW * scale).toInt().coerceIn(420, 2240) and 0x7FFFFFFE)
         val targetH = ((rawH * scale).toInt().coerceIn(420, 2240) and 0x7FFFFFFE)
-        val dpi = computeCrispDpi(targetW, targetH)
+        val dpi = if (config.customDpi in 120..480) config.customDpi else computeCrispDpi(targetW, targetH)
         return Triple(targetW, targetH, dpi)
     }
 
@@ -515,6 +554,7 @@ class BgVirtualDisplayBridge(
     fun stop() {
         val hadAny = slotInfos.isNotEmpty() || serviceConnected.get()
         slotInfos.clear()
+        isPhysicalScreenOff = false
         for (i in 0 until MAX_SLOTS) latestSlotFrames[i].set(null)
         synchronized(bindLock) {
             try { remoteService?.stopAllDisplays() } catch (_: Throwable) {}
@@ -552,6 +592,7 @@ class BgVirtualDisplayBridge(
         put("shizukuInstalled", isShizukuInstalled())
         put("shizukuRunning", isShizukuRunning())
         put("shizukuGranted", hasShizukuPermission())
+        put("physicalScreenOff", isPhysicalScreenOff)
         put("lastError", lastError)
         val arr = JSONArray()
         for (i in 0 until MAX_SLOTS) {

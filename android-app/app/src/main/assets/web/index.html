@@ -281,10 +281,16 @@
             <span id="homeSlotStatusPill" class="home-slot-pill">并发流转 · 0/4 屏</span>
           </div>
           <div class="home-top-actions">
+            <button id="btnHomeScreenOff" class="home-bar-btn" title="手机物理息屏（后台流转不断流，省电防烧屏）">
+              <span id="homeScreenOffLabel">🌙 手机息屏</span>
+            </button>
             <button id="btnToggleHomePlayer" class="home-bar-btn" title="在首页显示或隐藏播放空间">
               <span id="homePlayerToggleLabel">隐藏播放空间</span>
             </button>
-            <button id="btnToggleThirdSlot" class="home-bar-btn" title="展开/收起第 3 个右侧流转模块">
+            <button id="btnToggleHomeModules" class="home-bar-btn" title="收起模块 2/3 只看壁纸或播放空间">
+              <span id="homeModulesToggleLabel">收起模块2/3</span>
+            </button>
+            <button id="btnToggleThirdSlot" class="home-bar-btn" title="展开/收起第 4 模块">
               <span id="homeThirdSlotLabel">+ 第4模块</span>
             </button>
             <button id="btnHomeAddApps" class="home-bar-btn accent" title="从手机已装应用添加更多流转 App">+ 添加App</button>
@@ -293,8 +299,11 @@
         </header>
 
         <section id="playerPanel" class="player-panel" aria-label="播放空间（壁纸与视频展示区）">
-          <!-- Home-mode quick hide button directly on Player Space -->
-          <button id="btnPlayerCornerHide" class="player-corner-hide glass-pill" title="隐藏首页播放空间，腾出更大空间给多应用流转">隐藏播放空间</button>
+          <!-- Home-mode quick action buttons directly on Player Space -->
+          <div class="player-home-corners">
+            <button id="btnPlayerCornerRestoreModules" class="player-corner-btn glass-pill hidden" title="展开模块 2 / 3">展开模块2/3</button>
+            <button id="btnPlayerCornerHide" class="player-corner-btn glass-pill" title="隐藏首页播放空间，腾出更大空间给多应用流转">隐藏播放空间</button>
+          </div>
 
           <!-- VIDEO-ONLY Top Floating Bar (NEVER displayed in Wallpaper mode; Auto-hides cleanly) -->
           <div id="videoHudTop" class="panel-hud hud-top video-hud-top">
@@ -484,21 +493,30 @@
           </aside>
         </section>
 
-        <!-- ==================== MODULAR HOME MULTI-APP STREAMING DOCK (Visible ONLY in Home Mode!) ==================== -->
-        <section id="homeModulesDock" class="home-modules-dock" aria-label="首页多应用流转模块区">
+        <!-- Vertical Drag Resizer between Player Space and Modules 2/3 (Home Mode Only) -->
+        <div id="homeVerticalResizer" class="home-vertical-resizer" role="separator" aria-orientation="horizontal" title="上下拖动自由调整播放空间与模块 2/3 高度比例">
+          <div class="h-resizer-pill"></div>
+        </div>
+
+        <!-- ==================== MODULAR HOME MULTI-APP & CAR WIDGET DOCK (Visible ONLY in Home Mode!) ==================== -->
+        <section id="homeModulesDock" class="home-modules-dock" aria-label="首页多应用流转与车机控件模块区">
           <!-- Module 2 (Slot 1) -->
-          <article class="slot-module-card glass-card" data-slot="1" aria-label="后台流转模块 2">
+          <article class="slot-module-card glass-card" data-slot="1" aria-label="模块 2">
             <div class="slot-idle-view">
               <div class="slot-card-head">
                 <div class="slot-head-title">
                   <span class="slot-badge">模块 2</span>
-                  <span class="slot-head-sub">独立后台虚拟屏 · 点下方 App 即流转</span>
+                  <div class="slot-mode-tabs">
+                    <button class="slot-mode-tab active" data-slot="1" data-mode="apps">流转App</button>
+                    <button class="slot-mode-tab" data-slot="1" data-mode="widget">车机控件</button>
+                  </div>
                 </div>
-                <button class="mini-pill-btn accent-mini slot-open-picker-btn" data-slot="1">+ 选全部App</button>
+                <button class="mini-pill-btn accent-mini slot-open-picker-btn" data-slot="1">+ 选App</button>
               </div>
               <div class="slot-quick-grid" data-slot-grid="1">
                 <div class="empty-hint compact-hint">正在同步手机可流转应用…</div>
               </div>
+              <div class="slot-widget-pane hidden" data-slot-widget="1"></div>
             </div>
             <div class="slot-live-view hidden">
               <div class="slot-live-hud">
@@ -508,6 +526,7 @@
                   <span class="slot-live-res" data-slot-res="1"></span>
                 </div>
                 <div class="slot-live-actions">
+                  <button class="slot-mini-btn slot-orient-btn" data-slot="1" title="切换此模块竖屏/横屏/自适应">竖屏</button>
                   <button class="slot-mini-btn slot-back-btn" data-slot="1" title="返回键">←</button>
                   <button class="slot-mini-btn slot-switch-btn" data-slot="1" title="切换此模块应用">换App</button>
                   <button class="slot-mini-btn accent slot-zoom-btn" data-slot="1" title="全屏放大此应用（自动切高清分辨率）">⛶</button>
@@ -521,19 +540,28 @@
             </div>
           </article>
 
+          <!-- Horizontal Drag Resizer between Module 2 and Module 3 -->
+          <div id="homeModulesResizer" class="home-modules-resizer" role="separator" aria-orientation="vertical" title="左右拖动自由调整模块 2 与模块 3 宽度比例">
+            <div class="resizer-pill"></div>
+          </div>
+
           <!-- Module 3 (Slot 2) -->
-          <article class="slot-module-card glass-card" data-slot="2" aria-label="后台流转模块 3">
+          <article class="slot-module-card glass-card" data-slot="2" aria-label="模块 3">
             <div class="slot-idle-view">
               <div class="slot-card-head">
                 <div class="slot-head-title">
                   <span class="slot-badge">模块 3</span>
-                  <span class="slot-head-sub">独立后台虚拟屏 · 支持多应用并行</span>
+                  <div class="slot-mode-tabs">
+                    <button class="slot-mode-tab active" data-slot="2" data-mode="apps">流转App</button>
+                    <button class="slot-mode-tab" data-slot="2" data-mode="widget">车机控件</button>
+                  </div>
                 </div>
-                <button class="mini-pill-btn accent-mini slot-open-picker-btn" data-slot="2">+ 选全部App</button>
+                <button class="mini-pill-btn accent-mini slot-open-picker-btn" data-slot="2">+ 选App</button>
               </div>
               <div class="slot-quick-grid" data-slot-grid="2">
                 <div class="empty-hint compact-hint">正在同步手机可流转应用…</div>
               </div>
+              <div class="slot-widget-pane hidden" data-slot-widget="2"></div>
             </div>
             <div class="slot-live-view hidden">
               <div class="slot-live-hud">
@@ -543,6 +571,7 @@
                   <span class="slot-live-res" data-slot-res="2"></span>
                 </div>
                 <div class="slot-live-actions">
+                  <button class="slot-mini-btn slot-orient-btn" data-slot="2" title="切换此模块竖屏/横屏/自适应">竖屏</button>
                   <button class="slot-mini-btn slot-back-btn" data-slot="2" title="返回键">←</button>
                   <button class="slot-mini-btn slot-switch-btn" data-slot="2" title="切换此模块应用">换App</button>
                   <button class="slot-mini-btn accent slot-zoom-btn" data-slot="2" title="全屏放大此应用（自动切高清分辨率）">⛶</button>
@@ -557,18 +586,22 @@
           </article>
 
           <!-- Module 4 (Slot 3, Optional 3rd right-side module) -->
-          <article class="slot-module-card glass-card hidden" data-slot="3" aria-label="后台流转模块 4">
+          <article class="slot-module-card glass-card hidden" data-slot="3" aria-label="模块 4">
             <div class="slot-idle-view">
               <div class="slot-card-head">
                 <div class="slot-head-title">
                   <span class="slot-badge">模块 4</span>
-                  <span class="slot-head-sub">扩展流转屏 · 4 路并发</span>
+                  <div class="slot-mode-tabs">
+                    <button class="slot-mode-tab active" data-slot="3" data-mode="apps">流转App</button>
+                    <button class="slot-mode-tab" data-slot="3" data-mode="widget">车机控件</button>
+                  </div>
                 </div>
-                <button class="mini-pill-btn accent-mini slot-open-picker-btn" data-slot="3">+ 选全部App</button>
+                <button class="mini-pill-btn accent-mini slot-open-picker-btn" data-slot="3">+ 选App</button>
               </div>
               <div class="slot-quick-grid" data-slot-grid="3">
                 <div class="empty-hint compact-hint">正在同步手机可流转应用…</div>
               </div>
+              <div class="slot-widget-pane hidden" data-slot-widget="3"></div>
             </div>
             <div class="slot-live-view hidden">
               <div class="slot-live-hud">
@@ -578,6 +611,7 @@
                   <span class="slot-live-res" data-slot-res="3"></span>
                 </div>
                 <div class="slot-live-actions">
+                  <button class="slot-mini-btn slot-orient-btn" data-slot="3" title="切换此模块竖屏/横屏/自适应">竖屏</button>
                   <button class="slot-mini-btn slot-back-btn" data-slot="3" title="返回键">←</button>
                   <button class="slot-mini-btn slot-switch-btn" data-slot="3" title="切换此模块应用">换App</button>
                   <button class="slot-mini-btn accent slot-zoom-btn" data-slot="3" title="全屏放大此应用（自动切高清分辨率）">⛶</button>
@@ -832,6 +866,33 @@
             </label>
 
             <label class="select-field">
+              <span>虚拟屏自定义 PPI (DPI)</span>
+              <select id="selCustomDpi" class="cockpit-select">
+                <option value="0" selected>自动适配（推荐）</option>
+                <option value="140">140 PPI（超大视野）</option>
+                <option value="160">160 PPI（紧凑显示）</option>
+                <option value="180">180 PPI（车载均衡）</option>
+                <option value="200">200 PPI（高清适中）</option>
+                <option value="220">220 PPI</option>
+                <option value="240">240 PPI（标准高清）</option>
+                <option value="280">280 PPI（大字清晰）</option>
+                <option value="320">320 PPI（超大字体）</option>
+                <option value="360">360 PPI（极巨字体）</option>
+                <option value="420">420 PPI</option>
+              </select>
+            </label>
+
+            <label class="select-field">
+              <span>首页播放空间高度占比 (<strong id="valHomePlayerPct">45%</strong>)</span>
+              <input id="rangeHomePlayerPct" class="cockpit-range" type="range" min="20" max="72" step="1" value="45" />
+            </label>
+
+            <label class="select-field">
+              <span>模块 2 / 模块 3 宽度占比 (<strong id="valSlotSplitPct">50% : 50%</strong>)</span>
+              <input id="rangeSlotSplitPct" class="cockpit-range" type="range" min="25" max="75" step="1" value="50" />
+            </label>
+
+            <label class="select-field">
               <span>画面传输模式</span>
               <select id="selTransport" class="cockpit-select">
                 <option value="ws" selected>WebSocket（推荐低延迟）</option>
@@ -897,7 +958,7 @@
         </div>
 
         <div class="oss-footer-bar">
-          <span><strong>极屏投屏 Live v2.7.0</strong> · MIT License 开源免费 · Shizuku 多应用并发流转 · 首页模块 · 高清全屏</span>
+          <span><strong>极屏投屏 Live v2.8.0</strong> · MIT License 开源免费 · 多应用/车机控件模块 · 自由拖拽尺寸 · 自定义PPI · 手机息屏流转</span>
           <span>致谢：Shizuku API / hls.js / ZXing (Apache-2.0) · 致敬 Easycontrol_For_Car</span>
         </div>
       </div>

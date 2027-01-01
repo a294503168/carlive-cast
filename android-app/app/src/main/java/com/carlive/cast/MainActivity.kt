@@ -19,8 +19,9 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.HorizontalScrollView
-import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -28,12 +29,27 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
+
+    private lateinit var topHeaderBar: LinearLayout
+    private lateinit var bottomNavBar: LinearLayout
+    private lateinit var pageConnect: ScrollView
+    private lateinit var pageApps: ScrollView
+    private lateinit var pageMedia: ScrollView
+    private lateinit var pageSettings: ScrollView
+    private lateinit var navTabConnect: MaterialButton
+    private lateinit var navTabApps: MaterialButton
+    private lateinit var navTabMedia: MaterialButton
+    private lateinit var navTabSettings: MaterialButton
 
     private lateinit var tvConnectionPill: TextView
     private lateinit var tvCastStateTitle: TextView
@@ -43,9 +59,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTogglePin: MaterialButton
     private lateinit var btnToggleCast: MaterialButton
     private lateinit var btnToggleBgCast: MaterialButton
+    private lateinit var btnToggleScreenOff: MaterialButton
+    private lateinit var btnAutoScreenOff: MaterialButton
     private lateinit var tvBgCastHint: TextView
     private lateinit var btnShizukuAuth: MaterialButton
-    private lateinit var ivQrCode: ImageView
     private lateinit var tvPrimaryLabel: TextView
     private lateinit var tvPrimaryUrl: TextView
     private lateinit var etPort: EditText
@@ -63,6 +80,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var spinnerRes: Spinner
     private lateinit var spinnerFps: Spinner
     private lateinit var spinnerQuality: Spinner
+    private lateinit var tvPpiValue: TextView
+    private lateinit var seekCustomPpi: SeekBar
+    private lateinit var chipGroupPpiPresets: ChipGroup
+
+    private var activeTabIdx = 0
+    private val ppiPresets = listOf(0, 160, 200, 240, 280, 320, 360)
 
     private val resValues = listOf(0, 480, 540, 720, 1080)
     private val resLabels = listOf("自动适配界面", "480p 省流", "540p 流畅", "720p 高清", "1080p 超清")
@@ -169,7 +192,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
 
         CastRuntime.init(this)
         CastRuntime.ensureServerStarted(this)
@@ -184,8 +212,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         bindViews()
+        applySystemBarInsets()
         setupSpinners()
+        setupPpiControls()
         bindActions()
+        selectBottomTab(0)
         syncSpinners(CastRuntime.settings.config)
         etPort.setText(CastRuntime.settings.port.toString())
         refreshNetworkAddresses()
@@ -224,6 +255,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindViews() {
+        topHeaderBar = findViewById(R.id.topHeaderBar)
+        bottomNavBar = findViewById(R.id.bottomNavBar)
+        pageConnect = findViewById(R.id.pageConnect)
+        pageApps = findViewById(R.id.pageApps)
+        pageMedia = findViewById(R.id.pageMedia)
+        pageSettings = findViewById(R.id.pageSettings)
+        navTabConnect = findViewById(R.id.navTabConnect)
+        navTabApps = findViewById(R.id.navTabApps)
+        navTabMedia = findViewById(R.id.navTabMedia)
+        navTabSettings = findViewById(R.id.navTabSettings)
+
         tvConnectionPill = findViewById(R.id.tvConnectionPill)
         tvCastStateTitle = findViewById(R.id.tvCastStateTitle)
         tvCastStateSub = findViewById(R.id.tvCastStateSub)
@@ -232,9 +274,10 @@ class MainActivity : AppCompatActivity() {
         btnTogglePin = findViewById(R.id.btnTogglePin)
         btnToggleCast = findViewById(R.id.btnToggleCast)
         btnToggleBgCast = findViewById(R.id.btnToggleBgCast)
+        btnToggleScreenOff = findViewById(R.id.btnToggleScreenOff)
+        btnAutoScreenOff = findViewById(R.id.btnAutoScreenOff)
         tvBgCastHint = findViewById(R.id.tvBgCastHint)
         btnShizukuAuth = findViewById(R.id.btnShizukuAuth)
-        ivQrCode = findViewById(R.id.ivQrCode)
         tvPrimaryLabel = findViewById(R.id.tvPrimaryLabel)
         tvPrimaryUrl = findViewById(R.id.tvPrimaryUrl)
         etPort = findViewById(R.id.etPort)
@@ -252,6 +295,99 @@ class MainActivity : AppCompatActivity() {
         spinnerRes = findViewById(R.id.spinnerRes)
         spinnerFps = findViewById(R.id.spinnerFps)
         spinnerQuality = findViewById(R.id.spinnerQuality)
+        tvPpiValue = findViewById(R.id.tvPpiValue)
+        seekCustomPpi = findViewById(R.id.seekCustomPpi)
+        chipGroupPpiPresets = findViewById(R.id.chipGroupPpiPresets)
+    }
+
+    /**
+     * Fixes Android 15 (targetSdk 35) Edge-to-Edge overlap with status bar & gesture nav bar.
+     */
+    private fun applySystemBarInsets() {
+        val root = findViewById<View>(R.id.rootContainer)
+        val baseTop = topHeaderBar.paddingTop
+        val baseBottom = bottomNavBar.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            topHeaderBar.setPadding(
+                topHeaderBar.paddingLeft,
+                baseTop + bars.top,
+                topHeaderBar.paddingRight,
+                topHeaderBar.paddingBottom
+            )
+            bottomNavBar.setPadding(
+                bottomNavBar.paddingLeft,
+                bottomNavBar.paddingTop,
+                bottomNavBar.paddingRight,
+                baseBottom + bars.bottom
+            )
+            insets
+        }
+        ViewCompat.requestApplyInsets(root)
+    }
+
+    private fun selectBottomTab(index: Int) {
+        activeTabIdx = index.coerceIn(0, 3)
+        val pages = listOf(pageConnect, pageApps, pageMedia, pageSettings)
+        val tabs = listOf(navTabConnect, navTabApps, navTabMedia, navTabSettings)
+        val mint = ContextCompat.getColor(this, R.color.accent_mint)
+        val darkText = ContextCompat.getColor(this, R.color.accent_dark_text)
+        val mutedText = ContextCompat.getColor(this, R.color.text_secondary)
+        val transparent = android.graphics.Color.TRANSPARENT
+
+        pages.forEachIndexed { i, p ->
+            p.visibility = if (i == activeTabIdx) View.VISIBLE else View.GONE
+        }
+        tabs.forEachIndexed { i, btn ->
+            val selected = (i == activeTabIdx)
+            btn.backgroundTintList = ColorStateList.valueOf(if (selected) mint else transparent)
+            btn.setTextColor(if (selected) darkText else mutedText)
+        }
+    }
+
+    private fun setupPpiControls() {
+        // SeekBar progress 0 = Auto; progress 1..37 maps to 120..480 (step 10)
+        seekCustomPpi.max = 37
+        seekCustomPpi.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val dpi = if (progress <= 0) 0 else (120 + (progress - 1) * 10).coerceIn(120, 480)
+                tvPpiValue.text = if (dpi == 0) "自动适配" else "$dpi PPI"
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                val progress = seekBar?.progress ?: 0
+                val dpi = if (progress <= 0) 0 else (120 + (progress - 1) * 10).coerceIn(120, 480)
+                if (CastRuntime.settings.config.customDpi != dpi) {
+                    CastRuntime.updateConfig(CastRuntime.settings.config.copy(customDpi = dpi))
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (dpi == 0) "虚拟屏 PPI 已设为自动适配" else "虚拟屏 PPI 已设为 $dpi（已实时生效）",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        })
+
+        chipGroupPpiPresets.removeAllViews()
+        ppiPresets.forEach { preset ->
+            val chip = Chip(this).apply {
+                text = if (preset == 0) "自动" else "${preset}"
+                isCheckable = false
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                chipBackgroundColor = ColorStateList.valueOf(ContextCompat.getColor(this@MainActivity, R.color.bg_card))
+                chipStrokeWidth = dp(1).toFloat()
+                chipStrokeColor = ColorStateList.valueOf(ContextCompat.getColor(this@MainActivity, R.color.border_subtle))
+                setOnClickListener {
+                    CastRuntime.updateConfig(CastRuntime.settings.config.copy(customDpi = preset))
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (preset == 0) "虚拟屏 PPI 已恢复自动" else "虚拟屏 PPI 已设为 $preset（已实时生效）",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            chipGroupPpiPresets.addView(chip)
+        }
     }
 
     private fun setupSpinners() {
@@ -302,6 +438,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindActions() {
+        navTabConnect.setOnClickListener { selectBottomTab(0) }
+        navTabApps.setOnClickListener { selectBottomTab(1) }
+        navTabMedia.setOnClickListener { selectBottomTab(2) }
+        navTabSettings.setOnClickListener { selectBottomTab(3) }
+
         btnRefreshPin.setOnClickListener {
             val code = CastRuntime.regeneratePin()
             applySelectedLanAddress()
@@ -338,6 +479,36 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<MaterialButton>(R.id.btnAddStreamApp).setOnClickListener {
             showAddCustomAppsDialog()
+        }
+
+        findViewById<MaterialButton>(R.id.btnManageSlots).setOnClickListener {
+            if (CastRuntime.bgVirtualDisplay.isRunning) {
+                showRunningBgSlotsDialog()
+            } else {
+                showBgCastAppPickerDialog(slotId = 0)
+            }
+        }
+
+        btnToggleScreenOff.setOnClickListener {
+            if (!CastRuntime.bgVirtualDisplay.hasShizukuPermission()) {
+                handleShizukuAuthClick()
+                return@setOnClickListener
+            }
+            val nextOff = !CastRuntime.bgVirtualDisplay.isPhysicalScreenOff
+            Thread {
+                val (_, msg) = CastRuntime.setPhysicalScreenOff(nextOff)
+                runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+            }.start()
+        }
+
+        btnAutoScreenOff.setOnClickListener {
+            val next = !CastRuntime.settings.autoScreenOffOnBgCast
+            CastRuntime.setAutoScreenOff(next)
+            Toast.makeText(
+                this,
+                if (next) "已开启：启动后台流转后手机自动息屏（不锁屏不冻结）" else "已关闭后台流转自动息屏",
+                Toast.LENGTH_SHORT
+            ).show()
         }
 
         btnShizukuAuth.setOnClickListener {
@@ -717,7 +888,7 @@ class MainActivity : AppCompatActivity() {
 
         // Security PIN bar
         if (snap.pinEnabled) {
-            tvSecurityPin.text = "🔒 安全连接码: ${snap.accessPin}（扫码免输）"
+            tvSecurityPin.text = "🔒 安全连接码: ${snap.accessPin}"
             tvSecurityPin.setTextColor(mint)
             btnTogglePin.text = "安全锁:开"
             btnTogglePin.setTextColor(green)
@@ -726,6 +897,22 @@ class MainActivity : AppCompatActivity() {
             tvSecurityPin.setTextColor(secondary)
             btnTogglePin.text = "安全锁:关"
             btnTogglePin.setTextColor(coral)
+        }
+
+        // Physical Screen-Off Streaming buttons
+        if (snap.physicalScreenOff) {
+            btnToggleScreenOff.text = "☀ 点亮手机屏幕"
+            btnToggleScreenOff.setTextColor(green)
+        } else {
+            btnToggleScreenOff.text = "🌙 手机息屏流转"
+            btnToggleScreenOff.setTextColor(mint)
+        }
+        if (snap.autoScreenOff) {
+            btnAutoScreenOff.text = "流转自动息屏:开"
+            btnAutoScreenOff.setTextColor(green)
+        } else {
+            btnAutoScreenOff.text = "流转自动息屏:关"
+            btnAutoScreenOff.setTextColor(secondary)
         }
 
         val shizukuInstalled = CastRuntime.bgVirtualDisplay.isShizukuInstalled()
@@ -882,7 +1069,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showOpenSourceDialog() {
         AlertDialog.Builder(this)
-            .setTitle("极屏投屏 Live v2.6.0 · 开源声明")
+            .setTitle("极屏投屏 Live v2.8.0 · 开源声明")
             .setMessage(
                 "本软件为免费开源项目，遵循 MIT License 开源协议。\n" +
                     "GitHub 仓库：https://github.com/a294503168/carlive-cast\n\n" +
@@ -912,6 +1099,9 @@ class MainActivity : AppCompatActivity() {
         if (spinnerRes.selectedItemPosition != rIdx) spinnerRes.setSelection(rIdx, false)
         if (spinnerFps.selectedItemPosition != fIdx) spinnerFps.setSelection(fIdx, false)
         if (spinnerQuality.selectedItemPosition != qIdx) spinnerQuality.setSelection(qIdx, false)
+        val dpiProgress = if (cfg.customDpi <= 0) 0 else (((cfg.customDpi - 120) / 10) + 1).coerceIn(1, 37)
+        if (seekCustomPpi.progress != dpiProgress) seekCustomPpi.progress = dpiProgress
+        tvPpiValue.text = if (cfg.customDpi <= 0) "自动适配" else "${cfg.customDpi} PPI"
         suppressSpinnerCallbacks = false
     }
 
@@ -927,16 +1117,13 @@ class MainActivity : AppCompatActivity() {
             selectedUrl = "http://192.168.43.1:$port"
             tvPrimaryUrl.text = "未检测到热点或 Wi-Fi"
             tvPrimaryLabel.text = "请开启手机热点或连入车机 Wi-Fi 后点击「刷新/切IP」"
-            ivQrCode.setImageBitmap(QrCodeGenerator.generate(selectedUrl, 320))
             return
         }
         val addr = lanList[selectedLanIdx]
         selectedUrl = "http://${addr.ip}:$port"
-        val qrUrl = if (CastRuntime.settings.pinEnabled) "$selectedUrl/?pin=${CastRuntime.settings.accessPin}" else selectedUrl
         tvPrimaryUrl.text = selectedUrl
         val multiHint = if (lanList.size > 1) "（${selectedLanIdx + 1}/${lanList.size}，点「刷新/切IP」切换）" else ""
         tvPrimaryLabel.text = "${addr.label}$multiHint"
-        ivQrCode.setImageBitmap(QrCodeGenerator.generate(qrUrl, 320))
     }
 
     private fun refreshMediaSummary() {

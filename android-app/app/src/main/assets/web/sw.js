@@ -1,4 +1,4 @@
-const CACHE_NAME = 'carlive-cast-offline-v270';
+const CACHE_NAME = 'carlive-cast-offline-v280';
 const CORE_ASSETS = [
   '/',
   '/index.html',

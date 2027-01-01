@@ -38,7 +38,13 @@
     knownPhones: 'carlive_known_phones_v1',
     carLinkMode: 'carlive_carlink_launch_mode',
     homePlayerHidden: 'carlive_home_player_hidden',
+    homeModulesHidden: 'carlive_home_modules_hidden',
     homeThreeSlots: 'carlive_home_three_slots',
+    homePlayerPct: 'carlive_home_player_pct',
+    slot1Pct: 'carlive_slot1_pct',
+    slotModes: 'carlive_slot_modes_v1',
+    slotWidgets: 'carlive_slot_widgets_v1',
+    slotOrientations: 'carlive_slot_orientations_v1',
   };
 
   // ==================== IndexedDB Offline Wallpaper Vault ====================
@@ -186,13 +192,20 @@
     // Modular Homepage Controls & Multi-App Dock
     homeTopBar: $('homeTopBar'),
     homeSlotStatusPill: $('homeSlotStatusPill'),
+    btnHomeScreenOff: $('btnHomeScreenOff'),
+    homeScreenOffLabel: $('homeScreenOffLabel'),
     btnToggleHomePlayer: $('btnToggleHomePlayer'),
     homePlayerToggleLabel: $('homePlayerToggleLabel'),
+    btnToggleHomeModules: $('btnToggleHomeModules'),
+    homeModulesToggleLabel: $('homeModulesToggleLabel'),
     btnToggleThirdSlot: $('btnToggleThirdSlot'),
     homeThirdSlotLabel: $('homeThirdSlotLabel'),
     btnHomeAddApps: $('btnHomeAddApps'),
     btnHomeOpenVideo: $('btnHomeOpenVideo'),
     btnPlayerCornerHide: $('btnPlayerCornerHide'),
+    btnPlayerCornerRestoreModules: $('btnPlayerCornerRestoreModules'),
+    homeVerticalResizer: $('homeVerticalResizer'),
+    homeModulesResizer: $('homeModulesResizer'),
     homeModulesDock: $('homeModulesDock'),
 
     // Stage: Pure Wallpaper vs Dedicated Video
@@ -336,6 +349,11 @@
     selResolution: $('selResolution'),
     selFps: $('selFps'),
     selQuality: $('selQuality'),
+    selCustomDpi: $('selCustomDpi'),
+    rangeHomePlayerPct: $('rangeHomePlayerPct'),
+    valHomePlayerPct: $('valHomePlayerPct'),
+    rangeSlotSplitPct: $('rangeSlotSplitPct'),
+    valSlotSplitPct: $('valSlotSplitPct'),
     selTransport: $('selTransport'),
     selMirrorHudTimeout: $('selMirrorHudTimeout'),
     selWpBrightnessMode: $('selWpBrightnessMode'),
@@ -387,7 +405,23 @@
     prevLayoutBeforeFull: 'home',
     prevLayoutBeforeStop: 'home',
     homePlayerHidden: localStorage.getItem(STORAGE_KEYS.homePlayerHidden) === '1',
+    homeModulesHidden: localStorage.getItem(STORAGE_KEYS.homeModulesHidden) === '1',
     homeThreeSlots: localStorage.getItem(STORAGE_KEYS.homeThreeSlots) === '1',
+    homePlayerPct: clamp(parseInt(localStorage.getItem(STORAGE_KEYS.homePlayerPct) || '45', 10) || 45, 20, 72),
+    slot1Pct: clamp(parseInt(localStorage.getItem(STORAGE_KEYS.slot1Pct) || '50', 10) || 50, 25, 75),
+    slotModes: (() => {
+      try { return { 1: 'apps', 2: 'apps', 3: 'apps', ...JSON.parse(localStorage.getItem(STORAGE_KEYS.slotModes) || '{}') }; }
+      catch (_) { return { 1: 'apps', 2: 'apps', 3: 'apps' }; }
+    })(),
+    slotWidgets: (() => {
+      try { return { 1: 'music', 2: 'controls', 3: 'clock', ...JSON.parse(localStorage.getItem(STORAGE_KEYS.slotWidgets) || '{}') }; }
+      catch (_) { return { 1: 'music', 2: 'controls', 3: 'clock' }; }
+    })(),
+    // Default portrait for Modules 2/3/4 so 2-column homepage cards NEVER auto-rotate apps into landscape!
+    slotOrientations: (() => {
+      try { return { 1: 'portrait', 2: 'portrait', 3: 'portrait', ...JSON.parse(localStorage.getItem(STORAGE_KEYS.slotOrientations) || '{}') }; }
+      catch (_) { return { 1: 'portrait', 2: 'portrait', 3: 'portrait' }; }
+    })(),
     zoomedSlotId: -1, // 1..3 when a secondary homepage module is zoomed fullscreen
     selectedTargetSlot: 0, // target slot when picking an app in modal
     carLinkTab: 'curated', // 'curated' | 'all'
@@ -458,7 +492,7 @@
     lastFpsCheck: performance.now(),
     currentFps: 0,
     rttMs: 0,
-    config: { maxSide: 0, fps: 30, quality: 85 },
+    config: { maxSide: 0, fps: 30, quality: 85, customDpi: 0 },
     viewportReportTimer: null,
     lastReportedVpW: 0,
     lastReportedVpH: 0,
@@ -1252,12 +1286,16 @@
   }
 
   function applyHomeWorkspacePrefs() {
-    document.body.classList.toggle('home-player-hidden', !!state.homePlayerHidden);
+    document.body.classList.toggle('home-player-hidden', !!state.homePlayerHidden && !state.homeModulesHidden);
+    document.body.classList.toggle('home-modules-hidden', !!state.homeModulesHidden);
     const slot3Active = !!(getBgSlotMeta(3) && getBgSlotMeta(3).active);
     const showThird = !!state.homeThreeSlots || slot3Active;
     document.body.classList.toggle('home-three-slots', showThird);
     const slot3Card = document.querySelector('.slot-module-card[data-slot="3"]');
     if (slot3Card) slot3Card.classList.toggle('hidden', !showThird);
+
+    document.documentElement.style.setProperty('--home-player-pct', String(state.homePlayerPct));
+    document.documentElement.style.setProperty('--slot1-pct', String(state.slot1Pct));
 
     if (el.homePlayerToggleLabel) {
       el.homePlayerToggleLabel.textContent = state.homePlayerHidden ? '显示播放空间' : '隐藏播放空间';
@@ -1265,16 +1303,37 @@
     if (el.btnToggleHomePlayer) {
       el.btnToggleHomePlayer.classList.toggle('active', state.homePlayerHidden);
     }
+    if (el.homeModulesToggleLabel) {
+      el.homeModulesToggleLabel.textContent = state.homeModulesHidden ? '展开模块2/3' : '收起模块2/3';
+    }
+    if (el.btnToggleHomeModules) {
+      el.btnToggleHomeModules.classList.toggle('active', state.homeModulesHidden);
+    }
+    if (el.btnPlayerCornerRestoreModules) {
+      el.btnPlayerCornerRestoreModules.classList.toggle('hidden', !state.homeModulesHidden);
+    }
     if (el.homeThirdSlotLabel) {
       el.homeThirdSlotLabel.textContent = showThird ? '收起第4模块' : '+ 第4模块';
     }
     if (el.btnToggleThirdSlot) {
       el.btnToggleThirdSlot.classList.toggle('active', showThird);
     }
+    if (el.rangeHomePlayerPct) el.rangeHomePlayerPct.value = String(state.homePlayerPct);
+    if (el.valHomePlayerPct) el.valHomePlayerPct.textContent = `${state.homePlayerPct}%`;
+    if (el.rangeSlotSplitPct) el.rangeSlotSplitPct.value = String(state.slot1Pct);
+    if (el.valSlotSplitPct) el.valSlotSplitPct.textContent = `${state.slot1Pct}% : ${100 - state.slot1Pct}%`;
+
+    const isOff = !!(state.bgVirtualDisplay && state.bgVirtualDisplay.physicalScreenOff);
+    if (el.homeScreenOffLabel) el.homeScreenOffLabel.textContent = isOff ? '☀ 点亮手机' : '🌙 手机息屏';
+    if (el.btnHomeScreenOff) el.btnHomeScreenOff.classList.toggle('active', isOff);
   }
 
   function toggleHomePlayerSpace(forceHidden = null) {
     state.homePlayerHidden = forceHidden !== null ? !!forceHidden : !state.homePlayerHidden;
+    if (state.homePlayerHidden && state.homeModulesHidden) {
+      state.homeModulesHidden = false;
+      localStorage.setItem(STORAGE_KEYS.homeModulesHidden, '0');
+    }
     localStorage.setItem(STORAGE_KEYS.homePlayerHidden, state.homePlayerHidden ? '1' : '0');
     applyHomeWorkspacePrefs();
     requestAnimationFrame(() => {
@@ -1283,6 +1342,57 @@
       scheduleAllActiveSlotHints(true);
     });
     showToast(state.homePlayerHidden ? '已隐藏首页播放空间，多应用模块已自动放大' : '已恢复显示首页播放空间');
+  }
+
+  function toggleHomeModulesCollapsed(forceHidden = null) {
+    state.homeModulesHidden = forceHidden !== null ? !!forceHidden : !state.homeModulesHidden;
+    if (state.homeModulesHidden && state.homePlayerHidden) {
+      state.homePlayerHidden = false;
+      localStorage.setItem(STORAGE_KEYS.homePlayerHidden, '0');
+    }
+    localStorage.setItem(STORAGE_KEYS.homeModulesHidden, state.homeModulesHidden ? '1' : '0');
+    applyHomeWorkspacePrefs();
+    requestAnimationFrame(() => {
+      layoutAllSecondarySlots();
+      resizeWallpaperCanvas();
+      scheduleAllActiveSlotHints(true);
+    });
+    showToast(state.homeModulesHidden ? '已收起模块 2/3，仅显示壁纸/播放空间' : '已展开模块 2/3');
+  }
+
+  function setHomePlayerPct(pct) {
+    state.homePlayerPct = clamp(Math.round(pct), 20, 72);
+    localStorage.setItem(STORAGE_KEYS.homePlayerPct, String(state.homePlayerPct));
+    applyHomeWorkspacePrefs();
+    layoutAllSecondarySlots();
+    resizeWallpaperCanvas();
+  }
+
+  function setSlot1SplitPct(pct) {
+    state.slot1Pct = clamp(Math.round(pct), 25, 75);
+    localStorage.setItem(STORAGE_KEYS.slot1Pct, String(state.slot1Pct));
+    applyHomeWorkspacePrefs();
+    layoutAllSecondarySlots();
+  }
+
+  async function togglePhoneScreenOff() {
+    const curOff = !!(state.bgVirtualDisplay && state.bgVirtualDisplay.physicalScreenOff);
+    try {
+      const resp = await authFetch(apiUrl('/api/vdisplay/screen_off'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ screenOff: !curOff }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (data.bgVirtualDisplay) {
+        state.bgVirtualDisplay = data.bgVirtualDisplay;
+        updateBgVirtualDisplayUi();
+      }
+      if (data.message) showToast(data.message, 3400);
+      renderAllSlotWidgets();
+    } catch (_) {
+      showToast('息屏指令发送失败，请检查与手机的局域网连接');
+    }
   }
 
   function toggleHomeThirdSlot() {
@@ -1553,6 +1663,73 @@
       };
       el.mirrorCornerResizer.addEventListener('pointerup', stopResize);
       el.mirrorCornerResizer.addEventListener('pointercancel', stopResize);
+    }
+
+    // Home Vertical Resizer (Player Space Height vs Modules 2/3 Height)
+    if (el.homeVerticalResizer) {
+      let vDrag = false, vPid = null;
+      el.homeVerticalResizer.addEventListener('pointerdown', (e) => {
+        if (state.layoutMode !== 'home' || state.homePlayerHidden || state.homeModulesHidden) return;
+        vDrag = true; vPid = e.pointerId;
+        document.body.classList.add('resizing');
+        try { el.homeVerticalResizer.setPointerCapture(e.pointerId); } catch (_) {}
+        e.preventDefault();
+      });
+      el.homeVerticalResizer.addEventListener('pointermove', (e) => {
+        if (!vDrag || e.pointerId !== vPid) return;
+        const ws = el.playerPanel.parentElement;
+        if (!ws) return;
+        const wsRect = ws.getBoundingClientRect();
+        const topOffset = el.homeTopBar ? el.homeTopBar.getBoundingClientRect().height + 12 : 0;
+        const availH = Math.max(240, wsRect.height - topOffset);
+        const relY = e.clientY - (wsRect.top + topOffset);
+        setHomePlayerPct((relY / availH) * 100);
+      });
+      const stopVDrag = (e) => {
+        if (!vDrag || (vPid !== null && e.pointerId !== vPid)) return;
+        vDrag = false; vPid = null;
+        document.body.classList.remove('resizing');
+        scheduleAllActiveSlotHints(true);
+      };
+      el.homeVerticalResizer.addEventListener('pointerup', stopVDrag);
+      el.homeVerticalResizer.addEventListener('pointercancel', stopVDrag);
+      el.homeVerticalResizer.addEventListener('dblclick', () => {
+        setHomePlayerPct(45);
+        scheduleAllActiveSlotHints(true);
+        showToast('已恢复播放空间与模块 2/3 默认高度比例 (45%)');
+      });
+    }
+
+    // Home Horizontal Resizer (Module 2 Width vs Module 3 Width)
+    if (el.homeModulesResizer) {
+      let hDrag = false, hPid = null;
+      el.homeModulesResizer.addEventListener('pointerdown', (e) => {
+        if (state.layoutMode !== 'home' || state.homeThreeSlots) return;
+        hDrag = true; hPid = e.pointerId;
+        document.body.classList.add('resizing');
+        try { el.homeModulesResizer.setPointerCapture(e.pointerId); } catch (_) {}
+        e.preventDefault();
+      });
+      el.homeModulesResizer.addEventListener('pointermove', (e) => {
+        if (!hDrag || e.pointerId !== hPid || !el.homeModulesDock) return;
+        const dockRect = el.homeModulesDock.getBoundingClientRect();
+        if (dockRect.width < 200) return;
+        const pct = ((e.clientX - dockRect.left) / dockRect.width) * 100;
+        setSlot1SplitPct(pct);
+      });
+      const stopHDrag = (e) => {
+        if (!hDrag || (hPid !== null && e.pointerId !== hPid)) return;
+        hDrag = false; hPid = null;
+        document.body.classList.remove('resizing');
+        scheduleAllActiveSlotHints(true);
+      };
+      el.homeModulesResizer.addEventListener('pointerup', stopHDrag);
+      el.homeModulesResizer.addEventListener('pointercancel', stopHDrag);
+      el.homeModulesResizer.addEventListener('dblclick', () => {
+        setSlot1SplitPct(50);
+        scheduleAllActiveSlotHints(true);
+        showToast('已恢复模块 2 与模块 3 等宽比例 (50% : 50%)');
+      });
     }
   }
 
@@ -2030,10 +2207,28 @@
     else setZoomedSlot(slotId);
   }
 
-  function computeSlotTargetPhysSize(vw, vh, isFullscreen) {
+  function computeSlotTargetPhysSize(vw, vh, isFullscreen, slotId = 0) {
     const dpr = clamp(window.devicePixelRatio || 1, 1, 2);
     let physW = Math.round(vw * dpr);
     let physH = Math.round(vh * dpr);
+
+    // Fix Module 2/3 auto-landscape bug:
+    // When secondary modules (slots 1..3) are docked in homepage, respect their orientation mode (default: portrait)
+    // so 2-column wide cards NEVER force phone apps into broken landscape until module 4 is opened!
+    if (slotId >= 1 && !isFullscreen) {
+      const orient = state.slotOrientations[slotId] || 'portrait';
+      if (orient === 'portrait') {
+        const targetH = clamp(Math.max(physH, 1080), 960, 1440);
+        const targetW = clamp(Math.round(targetH * (9 / 16)), 540, 820);
+        return { physW: targetW & ~1, physH: targetH & ~1 };
+      }
+      if (orient === 'landscape') {
+        const targetW = clamp(Math.max(physW, 1280), 960, 1440);
+        const targetH = clamp(Math.round(targetW * (9 / 16)), 540, 820);
+        return { physW: targetW & ~1, physH: targetH & ~1 };
+      }
+    }
+
     // Boost fullscreen Auto resolution to >= 1920px long side so 1080p/2K car screens with DPR=1 stay razor-sharp!
     if (isFullscreen && state.config.maxSide === 0) {
       const longSide = Math.max(physW, physH);
@@ -2043,7 +2238,139 @@
         physH = Math.round(physH * boost);
       }
     }
-    return { physW, physH };
+    return { physW: physW & ~1, physH: physH & ~1 };
+  }
+
+  function syncSlotOrientationBtn(slotId) {
+    const btn = document.querySelector(`.slot-orient-btn[data-slot="${slotId}"]`);
+    if (!btn) return;
+    const mode = state.slotOrientations[slotId] || 'portrait';
+    btn.textContent = mode === 'portrait' ? '竖屏' : (mode === 'landscape' ? '横屏' : '自适应');
+  }
+
+  function cycleSlotOrientation(slotId) {
+    const order = ['portrait', 'landscape', 'auto'];
+    const cur = state.slotOrientations[slotId] || 'portrait';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    state.slotOrientations[slotId] = next;
+    try { localStorage.setItem(STORAGE_KEYS.slotOrientations, JSON.stringify(state.slotOrientations)); } catch (_) {}
+    syncSlotOrientationBtn(slotId);
+    scheduleSlotViewportHint(slotId, true);
+    const label = next === 'portrait' ? '竖屏锁定（防止自动横屏）' : (next === 'landscape' ? '横屏模式' : '跟随模块宽高自适应');
+    showToast(`模块 ${slotId + 1} 已切换：${label}`);
+  }
+
+  function setSlotCardMode(slotId, mode) {
+    const m = mode === 'widget' ? 'widget' : 'apps';
+    state.slotModes[slotId] = m;
+    try { localStorage.setItem(STORAGE_KEYS.slotModes, JSON.stringify(state.slotModes)); } catch (_) {}
+    const card = document.querySelector(`.slot-module-card[data-slot="${slotId}"]`);
+    if (!card) return;
+    card.querySelectorAll('.slot-mode-tab').forEach((t) => t.classList.toggle('active', t.dataset.mode === m));
+    const grid = card.querySelector(`.slot-quick-grid[data-slot-grid="${slotId}"]`);
+    const wp = card.querySelector(`.slot-widget-pane[data-slot-widget="${slotId}"]`);
+    if (grid) grid.classList.toggle('hidden', m !== 'apps');
+    if (wp) wp.classList.toggle('hidden', m !== 'widget');
+    if (m === 'widget') renderSlotWidget(slotId);
+  }
+
+  function setSlotWidgetType(slotId, type) {
+    state.slotWidgets[slotId] = type;
+    try { localStorage.setItem(STORAGE_KEYS.slotWidgets, JSON.stringify(state.slotWidgets)); } catch (_) {}
+    renderSlotWidget(slotId);
+  }
+
+  function renderAllSlotWidgets() {
+    [1, 2, 3].forEach((sid) => {
+      if (state.slotModes[sid] === 'widget') renderSlotWidget(sid);
+    });
+  }
+
+  function renderSlotWidget(slotId) {
+    const pane = document.querySelector(`.slot-widget-pane[data-slot-widget="${slotId}"]`);
+    if (!pane) return;
+    const wType = state.slotWidgets[slotId] || 'music';
+    const isOff = !!(state.bgVirtualDisplay && state.bgVirtualDisplay.physicalScreenOff);
+    const activeCount = Number((state.bgVirtualDisplay && state.bgVirtualDisplay.activeCount) || 0);
+    const now = new Date();
+    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const week = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][now.getDay()];
+    const dateStr = `${now.getMonth() + 1}月${now.getDate()}日 ${week}`;
+
+    const typeChips = [
+      { id: 'music', label: '🎵 音乐控制' },
+      { id: 'controls', label: '⚡ 车机中控' },
+      { id: 'clock', label: '🕒 仪表时钟' },
+      { id: 'shortcuts', label: '🧭 快捷导航' },
+    ].map((c) => `<button class="widget-type-chip ${wType === c.id ? 'active' : ''}" data-wslot="${slotId}" data-wtype="${c.id}">${c.label}</button>`).join('');
+
+    let bodyHtml = '';
+    if (wType === 'music') {
+      bodyHtml = `
+        <div class="widget-music-row">
+          <button class="widget-big-btn" data-wact="music_prev"><span>⏮</span><small>上一曲</small></button>
+          <button class="widget-big-btn primary" data-wact="music_play"><span>⏯</span><small>播/停</small></button>
+          <button class="widget-big-btn" data-wact="music_next"><span>⏭</span><small>下一曲</small></button>
+          <button class="widget-big-btn" data-wact="music_mute"><span>🔇</span><small>静音</small></button>
+        </div>
+        <div class="widget-grid-3">
+          <button class="widget-big-btn" data-wlaunch="com.tencent.qqmusic" data-wname="QQ音乐">QQ音乐</button>
+          <button class="widget-big-btn" data-wlaunch="com.netease.cloudmusic" data-wname="网易云">网易云</button>
+          <button class="widget-big-btn" data-wlaunch="com.luna.music" data-wname="汽水音乐">汽水音乐</button>
+        </div>`;
+    } else if (wType === 'clock') {
+      bodyHtml = `
+        <div class="widget-clock-face">
+          <div class="widget-clock-time" data-widget-clock="${slotId}">${timeStr}</div>
+          <div class="widget-clock-sub" data-widget-date="${slotId}">${dateStr}</div>
+        </div>
+        <div class="widget-stats-row">
+          <div class="widget-stat-chip"><strong>${state.mirrorConnected ? '在线' : '离线'}</strong>手机状态</div>
+          <div class="widget-stat-chip"><strong>${activeCount}/4</strong>并发屏</div>
+          <div class="widget-stat-chip"><strong>${state.rttMs > 0 ? state.rttMs + 'ms' : '--'}</strong>延迟</div>
+        </div>`;
+    } else if (wType === 'shortcuts') {
+      const topApps = state.carLinkApps.filter((a) => a.installed && a.id !== 'carwith').slice(0, 6);
+      bodyHtml = topApps.length
+        ? `<div class="widget-grid-3">${topApps.map((a) => `<button class="widget-big-btn" data-wlaunch="${escapeHtml(a.packageName)}" data-wname="${escapeHtml(a.name)}">${escapeHtml(a.name.slice(0, 6))}</button>`).join('')}</div>`
+        : `<div class="empty-hint compact-hint">点顶部「+ 添加App」加入导航与常用应用</div>`;
+    } else {
+      bodyHtml = `
+        <div class="widget-grid-2">
+          <button class="widget-big-btn ${isOff ? 'active' : ''}" data-wact="screen_off">${isOff ? '☀ 点亮手机' : '🌙 手机息屏'}</button>
+          <button class="widget-big-btn" data-wact="theme">${state.theme === 'dark' ? '☀ 切日间' : '☾ 切夜间'}</button>
+          <button class="widget-big-btn" data-wact="toggle_player">${state.homePlayerHidden ? '显示播放空间' : '隐藏播放空间'}</button>
+          <button class="widget-big-btn" data-wact="collapse_modules">🖼 只看壁纸</button>
+          <button class="widget-big-btn" data-wact="fullscreen">⛶ 整页全屏</button>
+          <button class="widget-big-btn" data-wact="settings">⚙ 尺寸/PPI</button>
+        </div>`;
+    }
+
+    pane.innerHTML = `<div class="widget-type-bar">${typeChips}</div><div class="widget-body">${bodyHtml}</div>`;
+
+    pane.querySelectorAll('.widget-type-chip').forEach((btn) => {
+      btn.addEventListener('click', () => setSlotWidgetType(slotId, btn.dataset.wtype));
+    });
+    pane.querySelectorAll('[data-wact]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = btn.dataset.wact;
+        if (act === 'music_prev') { sendPhoneMediaAction('prev'); showToast('手机音乐：上一曲'); }
+        else if (act === 'music_play') { sendPhoneMediaAction('play_pause'); showToast('手机音乐：播放/暂停'); }
+        else if (act === 'music_next') { sendPhoneMediaAction('next'); showToast('手机音乐：下一曲'); }
+        else if (act === 'music_mute') { sendPhoneMediaAction('mute'); showToast('手机音乐：静音切换'); }
+        else if (act === 'screen_off') togglePhoneScreenOff();
+        else if (act === 'theme') { applyTheme(state.theme === 'dark' ? 'light' : 'dark'); renderAllSlotWidgets(); }
+        else if (act === 'toggle_player') { toggleHomePlayerSpace(); renderAllSlotWidgets(); }
+        else if (act === 'collapse_modules') toggleHomeModulesCollapsed(true);
+        else if (act === 'fullscreen') togglePageFullscreen();
+        else if (act === 'settings') el.btnRailSettings.click();
+      });
+    });
+    pane.querySelectorAll('[data-wlaunch]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        launchPhoneApp(btn.dataset.wlaunch, btn.dataset.wname, slotId, true);
+      });
+    });
   }
 
   function scheduleSlotViewportHint(slotId, immediate = false) {
@@ -2058,7 +2385,7 @@
       const vw = vp.clientWidth, vh = vp.clientHeight;
       if (vw < 120 || vh < 120) return;
       const isFs = state.zoomedSlotId === slotId;
-      const { physW, physH } = computeSlotTargetPhysSize(vw, vh, isFs);
+      const { physW, physH } = computeSlotTargetPhysSize(vw, vh, isFs, slotId);
       if (!immediate && Math.abs(physW - slot.lastVpW) < 28 && Math.abs(physH - slot.lastVpH) < 28) return;
       slot.lastVpW = physW;
       slot.lastVpH = physH;
@@ -2165,6 +2492,27 @@
       });
     });
 
+    document.querySelectorAll('.slot-orient-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sid = parseInt(btn.dataset.slot, 10) || 1;
+        cycleSlotOrientation(sid);
+      });
+    });
+
+    document.querySelectorAll('.slot-mode-tab').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sid = parseInt(btn.dataset.slot, 10) || 1;
+        setSlotCardMode(sid, btn.dataset.mode);
+      });
+    });
+
+    [1, 2, 3].forEach((sid) => {
+      syncSlotOrientationBtn(sid);
+      setSlotCardMode(sid, state.slotModes[sid] || 'apps');
+    });
+
     document.querySelectorAll('.slot-back-btn').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2214,7 +2562,7 @@
       const rawW = rotated ? vh : vw;
       const rawH = rotated ? vw : vh;
       const isFs = state.layoutMode === 'mirror-only';
-      const { physW, physH } = computeSlotTargetPhysSize(rawW, rawH, isFs);
+      const { physW, physH } = computeSlotTargetPhysSize(rawW, rawH, isFs, 0);
       if (!immediate && Math.abs(physW - state.lastReportedVpW) < 20 && Math.abs(physH - state.lastReportedVpH) < 20) return;
       state.lastReportedVpW = physW; state.lastReportedVpH = physH;
       sendWsCommand({ type: 'viewport_size', slotId: 0, width: physW, height: physH, fullscreen: isFs });
@@ -2554,6 +2902,7 @@
         });
       });
     });
+    renderAllSlotWidgets();
   }
 
   function renderCarLinkApps() {
@@ -2633,7 +2982,7 @@
         if (card) {
           const rect = card.getBoundingClientRect();
           if (rect.width >= 120 && rect.height >= 120) {
-            const sz = computeSlotTargetPhysSize(rect.width, rect.height, state.zoomedSlotId === slotId);
+            const sz = computeSlotTargetPhysSize(rect.width, rect.height, state.zoomedSlotId === slotId, slotId);
             prefW = sz.physW; prefH = sz.physH;
           }
         }
@@ -3694,6 +4043,8 @@
     el.hudClockTime.textContent = `${hh}:${mm}`;
     el.hudClockDate.textContent = `${now.getMonth() + 1}月${now.getDate()}日 ${week}`;
     if (el.railClock) el.railClock.textContent = `${hh}:${mm}`;
+    document.querySelectorAll('[data-widget-clock]').forEach((node) => { node.textContent = `${hh}:${mm}`; });
+    document.querySelectorAll('[data-widget-date]').forEach((node) => { node.textContent = `${now.getMonth() + 1}月${now.getDate()}日 ${week}`; });
   }
 
   // ==================== Settings Dropdown Sync ====================
@@ -3711,6 +4062,11 @@
     setSelectValue(el.selFps, state.config.fps);
     const qNorm = state.config.quality <= 76 ? 70 : (state.config.quality >= 89 ? 92 : 85);
     setSelectValue(el.selQuality, qNorm);
+    setSelectValue(el.selCustomDpi, state.config.customDpi || 0);
+    if (el.rangeHomePlayerPct) el.rangeHomePlayerPct.value = String(state.homePlayerPct);
+    if (el.valHomePlayerPct) el.valHomePlayerPct.textContent = `${state.homePlayerPct}%`;
+    if (el.rangeSlotSplitPct) el.rangeSlotSplitPct.value = String(state.slot1Pct);
+    if (el.valSlotSplitPct) el.valSlotSplitPct.textContent = `${state.slot1Pct}% : ${100 - state.slot1Pct}%`;
     setSelectValue(el.selMirrorHudTimeout, state.mirrorHudTimeout);
     setSelectValue(el.selWpBrightnessMode, state.wpBrightnessMode);
     setSelectValue(el.selWidthPreset, state.widthMode);
@@ -3742,8 +4098,11 @@
     el.btnRailCarLink.addEventListener('click', () => openCarLinkModal(0, 'curated'));
     if (el.btnMirrorPickApp) el.btnMirrorPickApp.addEventListener('click', () => openCarLinkModal(0, 'curated'));
     if (el.btnStandbyPickBgApp) el.btnStandbyPickBgApp.addEventListener('click', () => openCarLinkModal(0, 'curated'));
+    if (el.btnHomeScreenOff) el.btnHomeScreenOff.addEventListener('click', togglePhoneScreenOff);
     if (el.btnToggleHomePlayer) el.btnToggleHomePlayer.addEventListener('click', () => toggleHomePlayerSpace());
+    if (el.btnToggleHomeModules) el.btnToggleHomeModules.addEventListener('click', () => toggleHomeModulesCollapsed());
     if (el.btnPlayerCornerHide) el.btnPlayerCornerHide.addEventListener('click', (e) => { e.stopPropagation(); toggleHomePlayerSpace(true); });
+    if (el.btnPlayerCornerRestoreModules) el.btnPlayerCornerRestoreModules.addEventListener('click', (e) => { e.stopPropagation(); toggleHomeModulesCollapsed(false); });
     if (el.btnToggleThirdSlot) el.btnToggleThirdSlot.addEventListener('click', toggleHomeThirdSlot);
     if (el.btnHomeAddApps) el.btnHomeAddApps.addEventListener('click', () => openCarLinkModal(state.selectedTargetSlot, 'all'));
     if (el.btnHomeOpenVideo) {
@@ -4134,6 +4493,20 @@
     el.selResolution.addEventListener('change', () => pushConfigToPhone({ maxSide: parseInt(el.selResolution.value, 10) }));
     el.selFps.addEventListener('change', () => pushConfigToPhone({ fps: parseInt(el.selFps.value, 10) }));
     el.selQuality.addEventListener('change', () => pushConfigToPhone({ quality: parseInt(el.selQuality.value, 10) }));
+    if (el.selCustomDpi) {
+      el.selCustomDpi.addEventListener('change', () => {
+        const dpi = parseInt(el.selCustomDpi.value, 10) || 0;
+        pushConfigToPhone({ customDpi: dpi });
+      });
+    }
+    if (el.rangeHomePlayerPct) {
+      el.rangeHomePlayerPct.addEventListener('input', () => setHomePlayerPct(parseInt(el.rangeHomePlayerPct.value, 10)));
+      el.rangeHomePlayerPct.addEventListener('change', () => scheduleAllActiveSlotHints(true));
+    }
+    if (el.rangeSlotSplitPct) {
+      el.rangeSlotSplitPct.addEventListener('input', () => setSlot1SplitPct(parseInt(el.rangeSlotSplitPct.value, 10)));
+      el.rangeSlotSplitPct.addEventListener('change', () => scheduleAllActiveSlotHints(true));
+    }
     el.selMirrorHudTimeout.addEventListener('change', () => {
       state.mirrorHudTimeout = parseInt(el.selMirrorHudTimeout.value, 10) || 0;
       localStorage.setItem(STORAGE_KEYS.mirrorHudTimeout, String(state.mirrorHudTimeout));
